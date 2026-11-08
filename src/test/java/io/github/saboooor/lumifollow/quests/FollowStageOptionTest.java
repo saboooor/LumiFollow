@@ -65,6 +65,7 @@ class FollowStageOptionTest {
         when(controller.getData(quester, "npc", String.class)).thenReturn(entityId.toString());
         npc = mock(NPC.class);
         when(npc.isSpawned()).thenReturn(true);
+        when(npc.getEntity()).thenReturn(player);
         option.stageLoad(controller);
     }
     @AfterEach void cleanup() { option.stopAll(); apiMock.close(); }
@@ -75,6 +76,36 @@ class FollowStageOptionTest {
         yaml.set("open-doors", false);
         option.load(yaml);
     }
+    @Test void solicitationPublishesReadyOnceAndKeepsObjectiveOwnedByProvider() {
+        var yaml = new YamlConfiguration();
+        yaml.set("enabled", true);
+        yaml.set("soliciting", true);
+        option.load(yaml);
+        org.bukkit.World world = mock(org.bukkit.World.class);
+        when(player.isValid()).thenReturn(true);
+        when(player.getWorld()).thenReturn(world);
+        when(player.getLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+        when(player.hasLineOfSight(player)).thenReturn(true);
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            option.stageStart(quester, controller);
+            option.tick();
+            option.tick();
+            verify(controller, times(1)).updateObjective(quester, "solicitation", "READY");
+            verify(controller, never()).finishStage(any());
+            option.stageEnd(quester, controller);
+            verify(plugin.following).release(npc);
+        }
+        var saved = new YamlConfiguration();
+        option.clone().save(saved);
+        assertTrue(saved.getBoolean("soliciting"));
+        assertEquals(60, saved.getInt("approach-timeout-seconds"));
+        assertEquals("solicitation", saved.getString("status-data"));
+    }
+
     @Test void absentOptionDoesNotFollowAnyNpc() {
         assertFalse(option.shouldSave());
         option.stageStart(quester, controller);
@@ -192,5 +223,51 @@ class FollowStageOptionTest {
         option.save(saved);
         assertEquals(30, saved.getInt("close-doors-delay-ticks"));
         assertTrue(saved.getBoolean("mount-vehicles"));
+    }
+
+    @Test void clickingNpcOpensResolvedCartelEnforcerDialogAndNotifiesOtherPlayers() {
+        var yaml = new YamlConfiguration();
+        yaml.set("enabled", true);
+        yaml.set("soliciting", true);
+        yaml.set("dialog", "cartel-enforcer");
+        yaml.set("other-player-message", "This NPC is busy with another player.");
+        option.load(yaml);
+        org.bukkit.World world = mock(org.bukkit.World.class);
+        when(player.isValid()).thenReturn(true);
+        when(player.getName()).thenReturn("Sab");
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.getWorld()).thenReturn(world);
+        when(player.getLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+        when(player.hasLineOfSight(player)).thenReturn(true);
+        when(npc.getName()).thenReturn("Cartel Enforcer");
+        when(npc.getId()).thenReturn(9);
+        when(controller.getData(quester, "drug", Object.class)).thenReturn("joint");
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            option.stageStart(quester, controller);
+
+            // Clicking while approaching triggers solicitation readiness and opens the resolved dialog
+            assertTrue(option.handleClick(player, npc));
+            verify(controller).updateObjective(quester, "solicitation", "READY");
+            var dialogCaptor = org.mockito.ArgumentCaptor.forClass(NpcDialog.class);
+            verify(plugin).showDialog(eq(player), dialogCaptor.capture());
+            NpcDialog shown = dialogCaptor.getValue();
+            assertEquals("Cartel enforcer", shown.title());
+            assertTrue(shown.body().contains("Enforcer: I need joint."));
+            assertEquals("/drugs guide joint recipe", shown.actions().getFirst().command());
+
+            // Another player clicking the leased NPC gets the dialog's other-player-message
+            Player other = mock(Player.class);
+            when(other.getUniqueId()).thenReturn(UUID.randomUUID());
+            assertTrue(option.handleClick(other, npc));
+            verify(other).sendMessage(contains("The enforcer is here for someone else."));
+
+            // Re-opening active dialog by command works while stage is active
+            assertTrue(option.openDialog(player));
+            verify(plugin, times(2)).showDialog(eq(player), any(NpcDialog.class));
+        }
     }
 }

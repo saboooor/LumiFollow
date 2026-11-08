@@ -6,6 +6,10 @@ import fr.skytasul.quests.api.stages.*;
 import fr.skytasul.quests.api.stages.creation.StageCreation;
 import fr.skytasul.quests.api.stages.options.StageOption;
 import io.github.saboooor.lumifollow.FollowOptions;
+import io.github.saboooor.lumifollow.NpcDialog;
+import io.github.saboooor.lumifollow.Solicitation;
+import org.bukkit.ChatColor;
+import org.bukkit.entity.LivingEntity;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Bukkit;
@@ -17,12 +21,22 @@ import java.util.*;
 
 /** Optional behavior on any quest objective; never advances or completes the objective. */
 public final class FollowStageOption<T extends AbstractStage> extends StageOption<T> {
+    private static final String CARTEL_STAGE_TYPE = "lumidrugs-cartel-delivery";
+
     private final LumiFollowPlugin plugin;
     private boolean enabled;
+    private boolean soliciting;
+    private double solicitationRadius = 3.5;
+    private int approachTimeoutSeconds = 60;
+    private String statusData = "solicitation";
     private String npcData = "npc";
     private FollowOptions options = FollowOptions.defaults().withRecovery(true, true, false);
+    private NpcDialog dialog;
+    private String dialogPreset;
+    private boolean dialogSection;
+    private boolean dialogDisabled;
     private final Map<Quester, Session> sessions = new HashMap<>();
-    private static final class Session { NPC npc; }
+    private static final class Session { NPC npc; Solicitation solicitation; String published; }
 
     FollowStageOption(Class<? extends T> stageClass, LumiFollowPlugin plugin) {
         super(stageClass);
@@ -31,11 +45,14 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     boolean isEnabled() { return enabled; }
     String npcData() { return npcData; }
     FollowOptions options() { return options; }
+    NpcDialog dialog() { return dialog; }
     int activeSessionCount() { return sessions.size(); }
     List<String> describeState() {
         return List.of(
                 "§7Enabled: " + (enabled ? "§aYes" : "§cNo"),
                 "§7NPC data key: §f" + npcData,
+                "§7Soliciting: §f" + soliciting,
+                "§7Dialog: §f" + (dialog != null ? dialog.title() : "none"),
                 "§7Open doors: §f" + options.openDoors()
                         + (options.closeDoorsDelayTicks() > 0 ? " (" + options.closeDoorsDelayTicks() + "t close)" : ""),
                 "§7Climbing: §f" + options.climbing() + " (max " + options.maxClimbHeight() + ")",
@@ -45,8 +62,16 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     @Override public FollowStageOption<T> clone() {
         var copy = new FollowStageOption<T>(getStageClass(), plugin);
         copy.enabled = enabled;
+        copy.soliciting = soliciting;
+        copy.solicitationRadius = solicitationRadius;
+        copy.approachTimeoutSeconds = approachTimeoutSeconds;
+        copy.statusData = statusData;
         copy.npcData = npcData;
         copy.options = options;
+        copy.dialog = dialog;
+        copy.dialogPreset = dialogPreset;
+        copy.dialogSection = dialogSection;
+        copy.dialogDisabled = dialogDisabled;
         return copy;
     }
     @Override public String getName() { return "LumiFollow NPC following"; }
@@ -57,6 +82,12 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     @Override public void save(ConfigurationSection section) {
         FollowOptions defaults = FollowOptions.defaults();
         section.set("enabled", enabled);
+        section.set("soliciting", soliciting);
+        if (soliciting) {
+            section.set("solicitation-radius", solicitationRadius);
+            section.set("approach-timeout-seconds", approachTimeoutSeconds);
+            section.set("status-data", statusData);
+        }
         section.set("npc-data", npcData);
         section.set("open-doors", options.openDoors());
         if (options.closeDoorsDelayTicks() != defaults.closeDoorsDelayTicks()) {
@@ -92,12 +123,48 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         if (options.stationaryTicks() != defaults.stationaryTicks()) {
             section.set("stationary-ticks", options.stationaryTicks());
         }
+        if (dialogDisabled) {
+            section.set("dialog", false);
+        } else if (dialogSection && dialog != null) {
+            ConfigurationSection sub = section.createSection("dialog");
+            if (dialogPreset != null) sub.set("preset", dialogPreset);
+            dialog.write(sub);
+        } else if (dialogPreset != null) {
+            section.set("dialog", dialogPreset);
+        }
     }
     @Override public void load(ConfigurationSection section) {
         enabled = section.getBoolean("enabled", true);
+        soliciting = section.getBoolean("soliciting", false);
+        solicitationRadius = section.getDouble("solicitation-radius", 3.5);
+        approachTimeoutSeconds = section.getInt("approach-timeout-seconds", 60);
+        statusData = section.getString("status-data", "solicitation");
+        if (!Double.isFinite(solicitationRadius) || solicitationRadius <= 0 || approachTimeoutSeconds < 1
+                || statusData == null || statusData.isBlank())
+            throw new IllegalArgumentException("Invalid solicitation settings");
         npcData = section.getString("npc-data", "npc");
         if (npcData == null || npcData.isBlank()) throw new IllegalArgumentException("LumiFollow npc-data must not be blank");
         options = FollowOptions.read(section, true, false);
+        dialog = null;
+        dialogPreset = null;
+        dialogSection = false;
+        dialogDisabled = false;
+        if (section.isConfigurationSection("dialog")) {
+            ConfigurationSection sub = section.getConfigurationSection("dialog");
+            dialogPreset = sub != null && sub.isString("preset") ? sub.getString("preset") : null;
+            dialog = NpcDialog.read(sub);
+            dialogSection = true;
+        } else if (section.isBoolean("dialog") && !section.getBoolean("dialog")) {
+            dialogDisabled = true;
+        } else if (section.isString("dialog")) {
+            String raw = section.getString("dialog", "").trim();
+            if (raw.equalsIgnoreCase("none") || raw.equalsIgnoreCase("false")) {
+                dialogDisabled = true;
+            } else if (!raw.isEmpty()) {
+                dialogPreset = raw;
+                dialog = NpcDialog.preset(raw);
+            }
+        }
     }
     @Override public void stageLoad(StageController controller) {
         super.stageLoad(controller);
@@ -128,6 +195,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     private void release(Session session) {
         if (session.npc != null && plugin.leases.release(session.npc, session)) plugin.following.release(session.npc);
         session.npc = null;
+        session.solicitation = null;
+        session.published = null;
     }
     void stopAll() {
         for (Session session : sessions.values()) release(session);
@@ -147,9 +216,21 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         String value = controller.getData(quester, npcData, String.class);
         NPC npc = resolve(value);
         if (session.npc != null && session.npc != npc) release(session);
-        if (npc == null || !npc.isSpawned()) { release(session); return; }
+        if (npc == null || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity)) { release(session); return; }
         if (!plugin.leases.acquire(npc, session)) return;
         session.npc = npc;
+        if (soliciting) {
+            if (session.solicitation == null) session.solicitation = new Solicitation(solicitationRadius, approachTimeoutSeconds);
+            Solicitation.State state = session.solicitation.update((LivingEntity) npc.getEntity(), player);
+            String status = state.name();
+            // Set before publishing: updateObjective can synchronously notify stageUpdated.
+            if (!status.equals(session.published)) {
+                session.published = status;
+                controller.updateObjective(quester, statusData, status);
+            }
+            if (sessions.get(quester) != session || !controller.hasStarted(quester)) return;
+            if (state == Solicitation.State.TIMED_OUT) { plugin.following.stop(npc); return; }
+        }
         plugin.following.follow(npc, player, options);
     }
     private NPC resolve(String value) {
@@ -165,5 +246,106 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
             if (npc != null) return npc;
         }
         return null;
+    }
+    private NpcDialog effectiveDialog(StageController controller) {
+        if (dialogDisabled) return null;
+        if (dialogPreset != null && !dialogSection) {
+            NpcDialog configured = plugin.configuredDialog(dialogPreset);
+            if (configured != null) return configured;
+        }
+        if (dialog != null) return dialog;
+        if (controller.getStageType() != null && CARTEL_STAGE_TYPE.equals(controller.getStageType().getID())) {
+            NpcDialog configured = plugin.configuredDialog("cartel-enforcer");
+            return configured != null ? configured : NpcDialog.cartelEnforcer();
+        }
+        return null;
+    }
+    boolean handleClick(Player clicker, NPC clicked) {
+        if (!enabled || !plugin.isEnabled() || clicker == null || clicked == null || !clicked.isSpawned()) return false;
+        StageController controller = getStageController().orElse(null);
+        if (controller == null) return false;
+        NpcDialog activeDialog = effectiveDialog(controller);
+        if (activeDialog == null) return false;
+
+        boolean matchedOtherQuester = false;
+        for (var entry : List.copyOf(sessions.entrySet())) {
+            Quester quester = entry.getKey();
+            Session session = entry.getValue();
+            if (!controller.hasStarted(quester)) continue;
+            NPC npc = session.npc != null ? session.npc : resolve(controller.getData(quester, npcData, String.class));
+            if (npc == null || !npc.equals(clicked)) continue;
+            Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
+            if (owner == null || !(owner.equals(clicker) || Objects.equals(owner.getUniqueId(), clicker.getUniqueId()))) {
+                matchedOtherQuester = true;
+                continue;
+            }
+            if (session.npc == null && plugin.leases.acquire(npc, session)) {
+                session.npc = npc;
+            }
+            if (!(npc.getEntity() instanceof LivingEntity living) || !living.isValid()
+                    || !clicker.isOnline() || clicker.isDead()
+                    || !clicker.getWorld().equals(living.getWorld())
+                    || clicker.getLocation().distanceSquared(living.getLocation()) > 36
+                    || !living.hasLineOfSight(clicker)) return false;
+            if (soliciting) {
+                if (session.solicitation == null) {
+                    session.solicitation = new Solicitation(solicitationRadius, approachTimeoutSeconds);
+                }
+                Solicitation.State state = session.solicitation.update(living, clicker);
+                String status = state.name();
+                if (!status.equals(session.published)) {
+                    session.published = status;
+                    controller.updateObjective(quester, statusData, status);
+                }
+                if (sessions.get(quester) != session || !controller.hasStarted(quester)) return true;
+                if (state != Solicitation.State.READY) return false;
+            }
+            if (!activeDialog.permits(clicker)) return false;
+            showDialog(clicker, quester, npc, controller, activeDialog);
+            return true;
+        }
+        if (matchedOtherQuester) {
+            if (activeDialog.otherPlayerMessage() != null && !activeDialog.otherPlayerMessage().isBlank()) {
+                clicker.sendMessage(ChatColor.translateAlternateColorCodes('&', activeDialog.otherPlayerMessage()));
+            }
+            return true;
+        }
+        return false;
+    }
+    boolean openDialog(Player player) {
+        if (!enabled || !plugin.isEnabled() || player == null || !player.isOnline() || player.isDead()) return false;
+        StageController controller = getStageController().orElse(null);
+        if (controller == null) return false;
+        NpcDialog activeDialog = effectiveDialog(controller);
+        if (activeDialog == null || !activeDialog.permits(player)) return false;
+        for (var entry : List.copyOf(sessions.entrySet())) {
+            Quester quester = entry.getKey();
+            Session session = entry.getValue();
+            if (!controller.hasStarted(quester)) continue;
+            Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
+            if (owner != null && owner.getUniqueId().equals(player.getUniqueId())) {
+                if (soliciting && (session.solicitation == null || session.solicitation.state() != Solicitation.State.READY)) {
+                    return false;
+                }
+                NPC npc = session.npc != null ? session.npc : resolve(controller.getData(quester, npcData, String.class));
+                if (npc == null) return false;
+                showDialog(player, quester, npc, controller, activeDialog);
+                return true;
+            }
+        }
+        return false;
+    }
+    private void showDialog(Player player, Quester quester, NPC npc, StageController controller, NpcDialog activeDialog) {
+        String npcName = npc.getName() != null && !npc.getName().isBlank() ? npc.getName() : "NPC " + npc.getId();
+        NpcDialog resolved = activeDialog.resolve(key -> switch (key) {
+            case "player" -> player.getName();
+            case "npc", "npc_name" -> npcName;
+            case "npc_id" -> Integer.toString(npc.getId());
+            default -> {
+                Object val = controller.getData(quester, key, Object.class);
+                yield val != null ? String.valueOf(val) : null;
+            }
+        });
+        plugin.showDialog(player, resolved);
     }
 }

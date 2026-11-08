@@ -190,4 +190,42 @@ class EscortStageTest {
             verify(quest).cancelQuester(quester);
         }
     }
+
+    @Test void clickingEscortedNpcOpensConfiguredProfileDialog() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        when(npc.getName()).thenReturn("Merchant");
+        when(npc.getId()).thenReturn(7);
+        when(player.getName()).thenReturn("Sab");
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        Player npcEntity = (Player) npc.getEntity();
+        World world = player.getLocation().getWorld();
+        when(player.getWorld()).thenReturn(world);
+        when(npcEntity.isValid()).thenReturn(true);
+        when(npcEntity.getWorld()).thenReturn(world);
+        when(npcEntity.hasLineOfSight(player)).thenReturn(true);
+        when(player.getLocation().distanceSquared(npcEntity.getLocation())).thenReturn(4.0);
+        NpcDialog dialog = new NpcDialog(
+                "Escorting {npc}",
+                "Stay close, {player}! Heading to {x}, {y}, {z}.",
+                List.of(new NpcDialog.Button("Info", "/lumifollow close")),
+                new NpcDialog.Button("Close", "/lumifollow close", NpcDialog.Icon.CLOSE, "Close"),
+                1,
+                true
+        );
+        var dialogProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, null, false, false, -1, false, 6.0, 2.5, dialog);
+        when(plugin.profile("route")).thenReturn(dialogProfile);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            assertTrue(stage.handleClick(player, npc));
+            var captor = org.mockito.ArgumentCaptor.forClass(NpcDialog.class);
+            verify(plugin).showDialog(eq(player), captor.capture());
+            assertEquals("Escorting Merchant", captor.getValue().title());
+            assertEquals("Stay close, Sab! Heading to 10.0, 64.0, 0.0.", captor.getValue().body());
+        }
+    }
 }

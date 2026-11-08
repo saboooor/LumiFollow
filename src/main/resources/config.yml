@@ -8,11 +8,21 @@ messages:
 escorts:
   default:
     npc-id: -1
+    # Optional Minecraft username; omit or leave blank to keep the Citizens skin.
+    npc-skin: ""
+    # Alternatively use signed texture data (base64 values, not an image URL):
+    # npc-skin:
+    #   name: escort
+    #   texture: "<base64 texture value>"
+    #   signature: "<texture signature>"
     destination:
       world: world
       x: 0.5
       y: 64
       z: 0.5
+    lead-player: true
+    max-player-distance: 10
+    resume-player-distance: 7
     arrival-radius: 4
     # STAY, RETURN_TO_START, or RETURN_HOME
     on-end: STAY
@@ -33,3 +43,60 @@ escorts:
     cross-world: false
     teleport-sound: true
     mount-vehicles: false
+
+# NPC click dialogs shared by quests, escort profiles, and Citizens NPC roles.
+dialogs:
+  cartel-enforcer:
+    title: "Cartel enforcer"
+    body: |-
+      Enforcer: I need {drug}.
+      Throw the goods near me to deliver them.
+      Need help? Choose a guide below.
+      Your delivery deadline keeps running. Rejecting counts as a refusal.
+    other-player-message: "&7The enforcer is here for someone else."
+    actions:
+      - label: "Crafting recipe"
+        command: "/drugs guide {drug} recipe"
+        icon: CRAFTING_TABLE
+        lore: "View the crafting recipe for {drug}."
+      - label: "How to grow"
+        command: "/drugs guide {drug} growing"
+        icon: SEEDS
+        lore: "Learn how to grow the required ingredient."
+      - label: "Learn to make this"
+        command: "/drugs learn {drug}"
+        icon: BOOK
+        lore: "Start a learning quest without a deadline. The enforcer's delivery timer keeps running separately."
+      - label: "Production journal"
+        command: "/drugs journal"
+        icon: BOOK
+      - label: "Cut out middleman (3x pay)"
+        command: "/cartel locate"
+        icon: SHARED
+        lore: "Locate the cartel's shaded hideout and deliver the goods directly for 3x the money."
+      - label: "Reject demand"
+        command: "/cartel reject"
+        icon: CLOSE
+        lore: "End this encounter now. Counts as a refusal, with the same consequences as letting time run out."
+    exit:
+      label: "Close"
+      command: "/drugs guide close"
+      icon: CLOSE
+      lore: "Close this guide."
+  cartel-buyer:
+    npc-role: buyer
+    permission: "drugs.cartel.sell"
+    title: "Cartel buyer"
+    body: "Throw finished drugs near me to sell. You can also choose a voluntary supply contract with time to grow and produce the goods."
+    actions:
+      - label: "Choose supply contract"
+        command: "/drugs contracts"
+        icon: SHARED
+      - label: "Production journal"
+        command: "/drugs journal"
+        icon: BOOK
+    exit:
+      label: "Close"
+      command: "/drugs guide close"
+      icon: CLOSE
+      lore: "Close this dialog."

@@ -23,6 +23,19 @@ public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
+        if (args.length > 0 && "close".equalsIgnoreCase(args[0])) {
+            return true;
+        }
+        if (args.length > 0 && "dialog".equalsIgnoreCase(args[0])) {
+            if (!(sender instanceof Player player)) {
+                sender.sendMessage("§cOnly players can open an NPC dialog.");
+                return true;
+            }
+            if (!plugin.openActiveDialog(player)) {
+                player.sendMessage("§7You have no active NPC dialog.");
+            }
+            return true;
+        }
         if (!sender.hasPermission("lumifollow.admin")) {
             sender.sendMessage("§cYou do not have permission to use this command.");
             return true;

@@ -6,8 +6,10 @@ import fr.skytasul.quests.api.quests.branches.QuestBranch;
 import fr.skytasul.quests.api.quests.branches.QuestBranchesManager;
 import fr.skytasul.quests.api.questers.Quester;
 import fr.skytasul.quests.api.stages.*;
+import io.github.saboooor.lumifollow.NpcDialog;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
+import org.bukkit.ChatColor;
 import org.bukkit.Location;
 import org.bukkit.configuration.ConfigurationSection;
 import org.bukkit.entity.LivingEntity;
@@ -139,7 +141,12 @@ public final class EscortStage extends AbstractStage {
             }
             session.npc = npc;
             session.notified = false;
-            plugin.following.follow(npc, player, profile.options());
+            if (profile.leadPlayer()) {
+                org.bukkit.World world = org.bukkit.Bukkit.getWorld(profile.world());
+                if (world == null) { plugin.following.stop(npc); continue; }
+                plugin.following.lead(npc, player, new Location(world, profile.x(), profile.y(), profile.z()),
+                        profile.options(), profile.maxPlayerDistance(), profile.resumePlayerDistance());
+            } else plugin.following.follow(npc, player, profile.options());
             if (profile.arrived(player.getLocation()) && profile.arrived(npc.getEntity().getLocation())
                     && matchesRequirements(player, false)) {
                 ended(quester);
@@ -203,5 +210,74 @@ public final class EscortStage extends AbstractStage {
         if (formatted != null) return formatted;
         return "Escort NPC " + profile.npcId() + " to " + profile.world() + " ("
                 + profile.x() + ", " + profile.y() + ", " + profile.z() + ")";
+    }
+    boolean handleClick(Player clicker, NPC clicked) {
+        if (profile == null || profile.dialog() == null || clicker == null || clicked == null || !clicked.isSpawned()) {
+            return false;
+        }
+        NpcDialog dialog = profile.dialog();
+        boolean matchedOtherQuester = false;
+        for (var entry : List.copyOf(sessions.entrySet())) {
+            Quester quester = entry.getKey();
+            Session session = entry.getValue();
+            if (!getController().hasStarted(quester)) continue;
+            NPC npc = session.npc != null ? session.npc : resolveTargetNpc(session);
+            if (npc == null || !npc.equals(clicked)) continue;
+            Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
+            if (owner == null || !(owner.equals(clicker) || Objects.equals(owner.getUniqueId(), clicker.getUniqueId()))) {
+                matchedOtherQuester = true;
+                continue;
+            }
+            if (!(npc.getEntity() instanceof LivingEntity living) || !living.isValid()
+                    || !clicker.isOnline() || clicker.isDead()
+                    || !clicker.getWorld().equals(living.getWorld())
+                    || clicker.getLocation().distanceSquared(living.getLocation()) > 36
+                    || !living.hasLineOfSight(clicker)
+                    || !dialog.permits(clicker)) return false;
+            showDialog(clicker, quester, npc, dialog);
+            return true;
+        }
+        if (matchedOtherQuester) {
+            if (dialog.otherPlayerMessage() != null && !dialog.otherPlayerMessage().isBlank()) {
+                clicker.sendMessage(ChatColor.translateAlternateColorCodes('&', dialog.otherPlayerMessage()));
+            }
+            return true;
+        }
+        return false;
+    }
+    boolean openDialog(Player player) {
+        if (profile == null || profile.dialog() == null || player == null || !player.isOnline() || player.isDead()) {
+            return false;
+        }
+        NpcDialog dialog = profile.dialog();
+        if (!dialog.permits(player)) return false;
+        for (var entry : List.copyOf(sessions.entrySet())) {
+            Quester quester = entry.getKey();
+            Session session = entry.getValue();
+            if (!getController().hasStarted(quester)) continue;
+            Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
+            if (owner != null && (owner.equals(player) || Objects.equals(owner.getUniqueId(), player.getUniqueId())) && session.npc != null) {
+                showDialog(player, quester, session.npc, dialog);
+                return true;
+            }
+        }
+        return false;
+    }
+    private void showDialog(Player player, Quester quester, NPC npc, NpcDialog dialog) {
+        String npcName = npc.getName() != null && !npc.getName().isBlank() ? npc.getName() : "NPC " + profile.npcId();
+        NpcDialog resolved = dialog.resolve(key -> switch (key) {
+            case "player" -> player.getName();
+            case "npc", "npc_name" -> npcName;
+            case "npc_id" -> Integer.toString(profile.npcId());
+            case "world" -> profile.world();
+            case "x" -> Double.toString(profile.x());
+            case "y" -> Double.toString(profile.y());
+            case "z" -> Double.toString(profile.z());
+            default -> {
+                Object val = getController().getData(quester, key, Object.class);
+                yield val != null ? String.valueOf(val) : null;
+            }
+        });
+        plugin.showDialog(player, resolved);
     }
 }

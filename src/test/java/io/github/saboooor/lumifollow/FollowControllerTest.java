@@ -54,6 +54,40 @@ class FollowControllerTest {
         when(target.getLocation()).thenReturn(new Location(world, 10, 64, 0));
         controller = new FollowController(plugin, npc, FollowOptions.defaults());
     }
+    @Test void leadingWaitsAndResumesOnlyAfterPlayerCatchesUp() {
+        Location destination = new Location(world, 30, 64, 0);
+        assertTrue(controller.lead(target, destination, 10, 7));
+        clearInvocations(navigator);
+        when(target.getLocation()).thenReturn(new Location(world, 11, 64, 0));
+        controller.tick();
+        assertTrue(controller.isWaiting());
+        verify(navigator, never()).setTarget(any(Location.class));
+        when(target.getLocation()).thenReturn(new Location(world, 8, 64, 0));
+        controller.tick();
+        assertTrue(controller.isWaiting());
+        when(target.getLocation()).thenReturn(new Location(world, 7, 64, 0));
+        controller.tick();
+        assertFalse(controller.isWaiting());
+        verify(navigator).setTarget(destination);
+        assertFalse(controller.teleportCloser(target));
+        assertTrue(controller.lead(target, destination, 10, 7));
+        verify(scheduler, times(1)).runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L));
+    }
+    @Test void leadingWaitsAcrossWorldsAndStopsAtDestination() {
+        Location destination = new Location(world, 30, 64, 0);
+        controller.lead(target, destination, 10, 7);
+        when(target.getLocation()).thenReturn(new Location(mock(World.class), 0, 64, 0));
+        controller.tick();
+        assertTrue(controller.isWaiting());
+        when(body.getLocation()).thenReturn(destination);
+        when(target.getLocation()).thenReturn(destination);
+        clearInvocations(navigator);
+        controller.tick();
+        verify(navigator, never()).setTarget(any(Location.class));
+        assertTrue(controller.isLeading());
+        controller.stop();
+        assertFalse(controller.isLeading());
+    }
     @Test void repeatedFollowingDoesNotCreateDuplicateTasksAndStopCanResume() {
         assertTrue(controller.follow(target));
         assertTrue(controller.follow(target));

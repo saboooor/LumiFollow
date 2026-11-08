@@ -88,6 +88,12 @@ an objective; the escort stage is itself an objective. The default profile is an
 and must be configured for your server's NPC and world.
 
 Escort profiles in `config.yml` also support:
+- `npc-skin`: a Minecraft username (for example, `npc-skin: Notch`) or a section containing
+  `name`, `texture`, and `signature` for a signed Citizens skin. Texture and signature are
+  the base64 property values, not an image URL. Applies to player NPCs on startup and
+  `/lumifollow reload`, including existing Citizens NPCs; new escort clones inherit the
+  template's skin. Omit it or leave it blank to preserve the existing skin. Removing the
+  setting does not restore an earlier skin. Username skins are fetched by Citizens.
 - `on-end`: `STAY` (default), `RETURN_TO_START` (returns to the NPC's snapshot origin), or `RETURN_HOME` (returns to `home.world`, `home.x`, `home.y`, `home.z`).
 - `clone-npc`: spawns a per-player temporary clone of the template NPC so multiple players can run the escort concurrently, destroying the clone when the stage ends.
 - `fail-on-npc-death` and `death-branch`: fails the escort if the NPC dies or despawns mid-escort, either switching to `death-branch` (when `>= 0`) or cancelling the quest.
@@ -96,10 +102,24 @@ Escort profiles in `config.yml` also support:
 
 ## Commands
 
-Requires permission `lumifollow.admin` (default `op`):
+Player commands (no admin permission required):
+- `/lumifollow dialog` (or `/lf dialog`): reopen the dialog for your currently active escort/follow NPC.
+- `/lumifollow close`: close the current NPC dialog.
+
+Admin commands (requires permission `lumifollow.admin`, default `op`):
 - `/lumifollow status` (or `/lf status`): inspect active escort stages, follow options, and leased NPCs.
 - `/lumifollow reload`: reload `config.yml` and refresh active escort stage profiles.
 - `/lumifollow release <npc-id|all>`: release stuck NPC leases and stop active following.
+
+## NPC Click Dialogs
+
+LumiFollow opens Paper multi-action dialogs when a player clicks on an NPC. Dialogs can be configured:
+- On any BeautyQuests `options.lumi-follow` stage option (`dialog: cartel-enforcer` or an inline `dialog:` section).
+- On any `escorts.<profile>.dialog` in `plugins/LumiFollow/config.yml`.
+- Under top-level `dialogs.<key>` in `plugins/LumiFollow/config.yml` (matched by preset name, `npc-<id>`, or Citizens NPC metadata `lumifollow-dialog` / `lumidrugs-cartel-role`).
+- Programmatically via `service.dialog(npc, NpcDialog)`.
+
+Built-in presets include `cartel-enforcer` and `cartel-buyer`, which provide the cartel NPC dialogs previously hosted in LumiDrugs. Placeholders such as `{player}`, `{npc}`, `{npc_id}`, and any per-quester BeautyQuests stage data key (such as `{drug}`, `{amount}`, `{delivered}`, `{remaining}`) are resolved automatically when the dialog opens.
 
 ## Movement behavior
 
@@ -122,3 +142,34 @@ thread. This API does not depend on LumiDrugs.
 ## License
 
 GPL-3.0; see `LICENSE`.
+
+## NPC-led routes
+
+Set `lead-player: true` in an escort profile to have the NPC navigate to its
+configured destination. `max-player-distance: 10` pauses the NPC when the player
+falls behind; `resume-player-distance: 7` resumes when the player catches up.
+Both distances are in blocks; resume must be smaller than max. The NPC also waits
+when the player is in another world. Lead mode never teleports to catch up with
+the player or mounts their vehicle. Citizens handles route pathfinding and doors.
+Both the player and NPC must reach the destination before the objective completes.
+Existing profiles without `lead-player` retain follow behavior.
+
+The Java API is `service.lead(npc, player, destination, options, 10, 7)`.
+
+## Soliciting a player
+
+Enable `soliciting: true` inside a stage's `options.lumi-follow` section. The
+objective supplies the NPC entity UUID under `npc-data` as usual. LumiFollow
+approaches the player, requires line of sight, and publishes a string under
+`status-data` (default `solicitation`): `APPROACHING`, `READY`, or `TIMED_OUT`.
+`solicitation-radius` defaults to 3.5 blocks and `approach-timeout-seconds` to 60.
+Arrival is latched; subsequent distance changes do not restart the request. The
+NPC keeps following after arrival, but stops on approach timeout. LumiFollow never
+completes the objective, takes items, pays money, or applies penalties. The objective
+provider consumes the status and owns those decisions. Each player has a separate
+session; stage end, leaving, unloading, and disabling release its NPC lease.
+
+LumiDrugs cartel delivery uses this protocol. Install updated builds of both
+plugins; approach timing belongs in the quest option instead of `cartel.yml`.
+Other plugins can also use the public `Solicitation` state machine with their own
+`LumiFollow` movement service and session lifecycle.

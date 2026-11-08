@@ -1,6 +1,7 @@
 package io.github.saboooor.lumifollow.quests;
 
 import io.github.saboooor.lumifollow.FollowOptions;
+import io.github.saboooor.lumifollow.NpcDialog;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.World;
@@ -11,7 +12,21 @@ import java.util.Locale;
 record EscortProfile(int npcId, String world, double x, double y, double z,
                      double radius, FollowOptions options, EndPolicy endPolicy,
                      HomeLocation home, boolean cloneNpc, boolean failOnDeath,
-                     int failureBranch) {
+                     int failureBranch, boolean leadPlayer, double maxPlayerDistance, double resumePlayerDistance,
+                     NpcDialog dialog) {
+    EscortProfile(int npcId, String world, double x, double y, double z,
+                  double radius, FollowOptions options, EndPolicy endPolicy,
+                  HomeLocation home, boolean cloneNpc, boolean failOnDeath,
+                  int failureBranch, boolean leadPlayer, double maxPlayerDistance, double resumePlayerDistance) {
+        this(npcId, world, x, y, z, radius, options, endPolicy, home, cloneNpc, failOnDeath,
+                failureBranch, leadPlayer, maxPlayerDistance, resumePlayerDistance, null);
+    }
+    EscortProfile(int npcId, String world, double x, double y, double z, double radius,
+                  FollowOptions options, EndPolicy endPolicy, HomeLocation home, boolean cloneNpc,
+                  boolean failOnDeath, int failureBranch) {
+        this(npcId, world, x, y, z, radius, options, endPolicy, home, cloneNpc, failOnDeath,
+                failureBranch, false, 10, 7, null);
+    }
     enum EndPolicy { STAY, RETURN_TO_START, RETURN_HOME }
 
     record HomeLocation(String world, double x, double y, double z) {
@@ -26,6 +41,9 @@ record EscortProfile(int npcId, String world, double x, double y, double z,
     }
 
     EscortProfile {
+        if (!Double.isFinite(maxPlayerDistance) || !Double.isFinite(resumePlayerDistance)
+                || resumePlayerDistance < 0 || maxPlayerDistance <= resumePlayerDistance)
+            throw new IllegalArgumentException("Lead distances require 0 <= resume-player-distance < max-player-distance");
         if (npcId < 0 || world == null || world.isBlank() || !Double.isFinite(x)
                 || !Double.isFinite(y) || !Double.isFinite(z) || !Double.isFinite(radius) || radius <= 0
                 || options == null || radius < options.stopDistance() || endPolicy == null)
@@ -67,10 +85,18 @@ record EscortProfile(int npcId, String world, double x, double y, double z,
         boolean cloneNpc = section.getBoolean("clone-npc", false);
         int failureBranch = section.getInt("death-branch", -1);
         boolean failOnDeath = section.getBoolean("fail-on-npc-death", failureBranch >= 0);
+        NpcDialog dialog = null;
+        if (section.isConfigurationSection("dialog")) {
+            dialog = NpcDialog.read(section.getConfigurationSection("dialog"));
+        } else if (section.isString("dialog") && !section.getString("dialog", "").isBlank()) {
+            dialog = NpcDialog.preset(section.getString("dialog"));
+        }
         return new EscortProfile(section.getInt("npc-id", -1), section.getString("destination.world"),
                 section.getDouble("destination.x"), section.getDouble("destination.y"),
                 section.getDouble("destination.z"), section.getDouble("arrival-radius", 4),
-                options, endPolicy, home, cloneNpc, failOnDeath, failureBranch);
+                options, endPolicy, home, cloneNpc, failOnDeath, failureBranch,
+                section.getBoolean("lead-player", false), section.getDouble("max-player-distance", 10),
+                section.getDouble("resume-player-distance", 7), dialog);
     }
 
     boolean arrived(Location location) {

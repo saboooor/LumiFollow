@@ -68,5 +68,15 @@ class LumiFollowCommandTest {
         verify(plugin.following).release(npc);
         assertTrue(leases.snapshot().isEmpty());
     }
+
+    @Test void closeAndDialogSubcommandsWorkForPlayersWithoutAdminPermission() {
+        org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
+        when(player.hasPermission("lumifollow.admin")).thenReturn(false);
+        assertTrue(commandExecutor.onCommand(player, command, "lumifollow", new String[]{"close"}));
+
+        when(plugin.openActiveDialog(player)).thenReturn(true);
+        assertTrue(commandExecutor.onCommand(player, command, "lumifollow", new String[]{"dialog"}));
+        verify(plugin).openActiveDialog(player);
+    }
 }
 

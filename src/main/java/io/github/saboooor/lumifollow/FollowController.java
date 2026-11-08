@@ -23,6 +23,9 @@ public final class FollowController implements AutoCloseable {
     private final WallClimber climber;
     private BukkitTask task;
     private Player target;
+    private Location destination;
+    private double maxPlayerDistance, resumePlayerDistance;
+    private boolean waiting;
     private boolean closed, climbing;
     private int retryTicks, stuckTicks, recoveryTicks;
     private Location lastLocation, previousTargetLocation;
@@ -46,7 +49,7 @@ public final class FollowController implements AutoCloseable {
     public boolean follow(Player player) {
         Objects.requireNonNull(player);
         if (closed || !valid() || !player.isOnline() || player.isDead()) return false;
-        if (follows(player) && task != null) return true;
+        if (follows(player) && task != null && !isLeading()) return true;
         stop();
         target = player;
         previousTargetLocation = player.getLocation();
@@ -65,8 +68,46 @@ public final class FollowController implements AutoCloseable {
         return true;
     }
 
+    /** Leads a player to a fixed destination, waiting with hysteresis when they fall behind. */
+    public boolean lead(Player player, Location destination, double maxDistance, double resumeDistance) {
+        Objects.requireNonNull(destination);
+        if (destination.getWorld() == null || !Double.isFinite(maxDistance) || maxDistance <= 0
+                || !Double.isFinite(resumeDistance) || resumeDistance < 0 || resumeDistance >= maxDistance)
+            throw new IllegalArgumentException("Lead distances require 0 <= resume < max");
+        if (follows(player) && task != null && destination.equals(this.destination)
+                && maxDistance == maxPlayerDistance && resumeDistance == resumePlayerDistance) return true;
+        stop();
+        if (!follow(player)) return false;
+        npc.getNavigator().cancelNavigation();
+        this.destination = destination.clone();
+        maxPlayerDistance = maxDistance;
+        resumePlayerDistance = resumeDistance;
+        npc.getNavigator().getDefaultParameters().stuckAction((ignoredNpc, ignoredNavigator) -> false);
+        return true;
+    }
+    public boolean isLeading() { return destination != null; }
+    public boolean isWaiting() { return isLeading() && waiting; }
+    private void tickLead() {
+        Location here = entity().getLocation(), player = target.getLocation();
+        Navigator navigator = npc.getNavigator();
+        boolean sameWorld = here.getWorld().equals(player.getWorld()) && here.getWorld().equals(destination.getWorld());
+        double limit = waiting ? resumePlayerDistance : maxPlayerDistance;
+        waiting = !sameWorld || here.distanceSquared(player) > limit * limit;
+        if (waiting || here.distanceSquared(destination) <= options.stopDistance() * options.stopDistance()) {
+            navigator.cancelNavigation();
+            entity().setVelocity(new Vector());
+            retryTicks = 0;
+            return;
+        }
+        if (++retryTicks >= options.updatePathTicks() || !navigator.isNavigating()) {
+            retryTicks = 0;
+            navigator.setTarget(destination);
+        }
+    }
+
     void tick() {
         if (closed || !valid() || target == null || !target.isOnline() || target.isDead()) { stop(); return; }
+        if (isLeading()) { tickLead(); return; }
         if (recoveryTicks > 0) recoveryTicks--;
         if (options.openDoors() && options.closeDoorsDelayTicks() > 0) {
             climber.tickOpenedDoors(entity(), target, options.closeDoorsDelayTicks());
@@ -150,7 +191,7 @@ public final class FollowController implements AutoCloseable {
     }
     /** Explicit recovery obeys teleport and world policies. Returns false when no safe landing exists. */
     public boolean teleportCloser(Player player) {
-        if (closed || !valid() || player == null || !player.isOnline() || !options.teleportRecovery()) return false;
+        if (isLeading() || closed || !valid() || player == null || !player.isOnline() || !options.teleportRecovery()) return false;
         if (!options.crossWorld() && !entity().getWorld().equals(player.getWorld())) return false;
         Location origin = player.getLocation();
         Location safe = SafeLocations.findNear(origin, 4, 8);
@@ -192,7 +233,7 @@ public final class FollowController implements AutoCloseable {
     }
     public void stop() {
         if (task != null) task.cancel();
-        task = null; target = null; previousTargetLocation = null;
+        task = null; target = null; previousTargetLocation = null; destination = null; waiting = false;
         if (options.openDoors() && options.closeDoorsDelayTicks() > 0) {
             climber.closeAllOpenedDoors(valid() ? entity() : null);
         }
