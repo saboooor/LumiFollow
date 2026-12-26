@@ -38,19 +38,14 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
     final Set<FollowStageOption<?>> followOptions = Collections.newSetFromMap(new IdentityHashMap<>());
     final NpcLeases leases = new NpcLeases();
     LumiFollow following;
+    private int lastNpcRetryTick = -1;
     private BukkitTask task;
 
     @Override public void onEnable() {
         saveDefaultConfig();
         following = new LumiFollow(this, this::showDialog);
         getServer().getPluginManager().registerEvents(this, this);
-        // Eagerly initialize EscortProfile classes and any configured Citizens NPCs on enable
-        Class<?> preloadProfile = EscortProfile.class;
-        Class<?> preloadPolicy = EscortProfile.EndPolicy.class;
-        Class<?> preloadHome = EscortProfile.HomeLocation.class;
-        if (preloadProfile != null && preloadPolicy != null && preloadHome != null) {
-            ensureConfiguredNpcs();
-        }
+        ensureConfiguredNpcs();
         PluginCommand command = getCommand("lumifollow");
         if (command != null) {
             LumiFollowCommand executor = new LumiFollowCommand(this);
@@ -259,6 +254,13 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         }
         return false;
     }
+    void retryConfiguredNpcs() {
+        // A single scan covers every missing escort in this server tick.
+        int tick = Bukkit.getCurrentTick();
+        if (lastNpcRetryTick == tick) return;
+        lastNpcRetryTick = tick;
+        ensureConfiguredNpcs();
+    }
     void ensureConfiguredNpcs() {
         try {
             if (!CitizensAPI.hasImplementation()) return;
@@ -272,9 +274,9 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
                 if (sub == null) continue;
                 int npcId = sub.getInt("npc-id", -1);
                 if (npcId < 0) continue;
-                String npcName = sub.getString("npc-name", "").trim();
-                Location spawnLoc = readSpawnLocation(sub);
                 NPC npc = registry.getById(npcId);
+                String npcName = sub.getString("npc-name", "").trim();
+                Location spawnLoc = npc == null ? readSpawnLocation(sub) : null;
                 if (npc == null && !npcName.isEmpty() && spawnLoc != null) {
                     UUID uuid = UUID.nameUUIDFromBytes(("lumifollow-npc-" + npcId).getBytes(StandardCharsets.UTF_8));
                     npc = registry.createNPC(EntityType.PLAYER, uuid, npcId, npcName);
@@ -289,7 +291,10 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
                     } catch (IllegalArgumentException ex) {
                         getLogger().warning("Invalid skin for escort profile '" + key + "': " + ex.getMessage());
                     }
-                    if (!npc.isSpawned() && spawnLoc != null) npc.spawn(spawnLoc);
+                    if (!npc.isSpawned()) {
+                        if (spawnLoc == null) spawnLoc = readSpawnLocation(sub);
+                        if (spawnLoc != null) npc.spawn(spawnLoc);
+                    }
                 }
             }
             if (createdAny) {
@@ -363,13 +368,13 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         if (section == null) {
             reloadConfig();
             section = getConfig().getConfigurationSection("escorts." + name);
+            if (section != null) ensureConfiguredNpcs();
         }
         if (section == null) {
             throw new IllegalArgumentException("Unknown LumiFollow escort profile '" + name
                     + "'. Add it under 'escorts." + name + "' in plugins/LumiFollow/config.yml (available: "
                     + String.join(", ", availableProfiles()) + ")");
         }
-        ensureConfiguredNpcs();
         try {
             return EscortProfile.read(section);
         } catch (IllegalArgumentException ex) {

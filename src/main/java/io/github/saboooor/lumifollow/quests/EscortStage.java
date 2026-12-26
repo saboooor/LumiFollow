@@ -171,7 +171,7 @@ public final class EscortStage extends AbstractStage {
         }
         NPC existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
         if (existing == null || !existing.isSpawned()) {
-            plugin.ensureConfiguredNpcs();
+            plugin.retryConfiguredNpcs();
             existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
         }
         if (session.npc != null && (profile.cloneNpc() || session.npc != existing)) release(session);
