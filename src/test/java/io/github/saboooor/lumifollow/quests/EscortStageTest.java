@@ -115,6 +115,40 @@ class EscortStageTest {
         }
     }
 
+    @Test void unavailableEscortsShareOneRegistryScanPerTick() {
+        var registry = mock(NPCRegistry.class);
+        doCallRealMethod().when(plugin).retryConfiguredNpcs();
+        try (var citizens = mockStatic(CitizensAPI.class); var bukkit = mockStatic(Bukkit.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            bukkit.when(Bukkit::getCurrentTick).thenReturn(10);
+            var first = new EscortStage(controller, plugin, "route");
+            var second = new EscortStage(controller, plugin, "route");
+            first.started(quester);
+            second.started(quester);
+            first.tick();
+            second.tick();
+            verify(plugin).ensureConfiguredNpcs();
+            bukkit.when(Bukkit::getCurrentTick).thenReturn(20);
+            first.tick();
+            second.tick();
+            verify(plugin, times(2)).ensureConfiguredNpcs();
+        }
+    }
+
+    @Test void resolvingLoadedProfilesDoesNotRescanAllConfiguredNpcs() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("escorts.guard.npc-id", 7);
+        config.set("escorts.guard.destination.world", "world");
+        config.set("escorts.guard.destination.x", 10);
+        config.set("escorts.guard.destination.y", 64);
+        config.set("escorts.guard.destination.z", 0);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.profile("guard")).thenCallRealMethod();
+        for (int i = 0; i < 10; i++) assertEquals(7, plugin.profile("guard").npcId());
+        verify(plugin, never()).ensureConfiguredNpcs();
+        verify(plugin, never()).reloadConfig();
+    }
+
     @Test void missingProfileDoesNotBreakQuestLoadingAndStageWaits() {
         when(plugin.profile("missing")).thenThrow(new IllegalArgumentException("Unknown LumiFollow escort profile 'missing'"));
         when(plugin.getLogger()).thenReturn(java.util.logging.Logger.getLogger("test"));
