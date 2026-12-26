@@ -77,13 +77,12 @@ public final class EscortStage extends AbstractStage {
     private void release(Session session) {
         if (session.npc != null) {
             boolean ownsLease = plugin.leases.release(session.npc, session);
-            if (ownsLease) {
-                plugin.following.release(session.npc);
-                if (session.cloned) {
-                    session.npc.destroy();
-                } else {
-                    returnNpcOnEnd(session);
-                }
+            if (ownsLease) plugin.following.release(session.npc);
+            if (session.cloned && plugin.leases.owner(session.npc) == null) {
+                // An admin may have released the lease just before the stage ended.
+                session.npc.destroy();
+            } else if (ownsLease && !session.cloned) {
+                returnNpcOnEnd(session);
             }
         }
         session.npc = null;
@@ -126,9 +125,9 @@ public final class EscortStage extends AbstractStage {
                 handleNpcDeath(quester, player);
                 continue;
             }
-            NPC npc = resolveTargetNpc(session);
-            if (session.npc != null && session.npc != npc) release(session);
-            if (npc == null || !npc.isSpawned() || !plugin.leases.acquire(npc, session)) {
+            NPC npc = acquireTargetNpc(quester, session);
+            if (sessions.get(quester) != session) continue;
+            if (npc == null) {
                 if (!session.notified) {
                     String busyMsg = plugin.npcBusyMessage();
                     player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
@@ -136,10 +135,6 @@ public final class EscortStage extends AbstractStage {
                 }
                 continue;
             }
-            if (session.npc == null) {
-                session.startLocation = snapshotLocation(npc);
-            }
-            session.npc = npc;
             session.notified = false;
             if (profile.leadPlayer()) {
                 org.bukkit.World world = org.bukkit.Bukkit.getWorld(profile.world());
@@ -154,26 +149,42 @@ public final class EscortStage extends AbstractStage {
             }
         }
     }
-    private NPC resolveTargetNpc(Session session) {
+    private NPC acquireTargetNpc(Quester quester, Session session) {
+        if (session.cloned) {
+            if (profile.cloneNpc() && session.npc.isSpawned())
+                return plugin.leases.acquire(session.npc, session) ? session.npc : null;
+            release(session);
+        }
         NPC existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
         if (existing == null || !existing.isSpawned()) {
             plugin.ensureConfiguredNpcs();
             existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
         }
-        if (profile.cloneNpc()) {
-            if (session.npc != null && session.cloned) return session.npc;
-            if (existing == null) return null;
-            NPC cloned = existing.clone();
-            if (cloned == null) return null;
+        if (session.npc != null && (profile.cloneNpc() || session.npc != existing)) release(session);
+        if (existing == null || sessions.get(quester) != session) return null;
+        if (!profile.cloneNpc()) {
+            if (!existing.isSpawned() || !plugin.leases.acquire(existing, session)) return null;
+            if (session.npc == null) session.startLocation = snapshotLocation(existing);
+            session.npc = existing;
+            return existing;
+        }
+        NPC cloned = existing.clone();
+        if (cloned == null) return null;
+        // Citizens registers the clone immediately. Clone and spawn events can end the stage.
+        try {
             if (!cloned.isSpawned()) {
                 Location spawnLoc = profile.home() != null ? profile.home().toBukkitLocation() : null;
                 if (spawnLoc == null) spawnLoc = snapshotLocation(existing);
-                if (spawnLoc != null) cloned.spawn(spawnLoc);
+                if (spawnLoc == null || !cloned.spawn(spawnLoc)) return null;
             }
+            if (!cloned.isSpawned() || sessions.get(quester) != session || !plugin.leases.acquire(cloned, session))
+                return null;
+            session.npc = cloned;
             session.cloned = true;
             return cloned;
+        } finally {
+            if (plugin.leases.owner(cloned) == null) cloned.destroy();
         }
-        return existing;
     }
     private static Location snapshotLocation(NPC npc) {
         if (npc.isSpawned() && npc.getEntity() != null && npc.getEntity().getLocation() != null) {
@@ -221,7 +232,7 @@ public final class EscortStage extends AbstractStage {
             Quester quester = entry.getKey();
             Session session = entry.getValue();
             if (!getController().hasStarted(quester)) continue;
-            NPC npc = session.npc != null ? session.npc : resolveTargetNpc(session);
+            NPC npc = session.npc;
             if (npc == null || !npc.equals(clicked)) continue;
             Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
             if (owner == null || !(owner.equals(clicker) || Objects.equals(owner.getUniqueId(), clicker.getUniqueId()))) {
