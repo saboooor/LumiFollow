@@ -1,6 +1,8 @@
 package io.github.saboooor.lumifollow;
 
 import net.citizensnpcs.api.ai.Navigator;
+import net.citizensnpcs.api.ai.NavigatorParameters;
+import net.citizensnpcs.api.ai.StuckAction;
 import net.citizensnpcs.api.astar.pathfinder.DoorExaminer;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Location;
@@ -20,11 +22,14 @@ public final class FollowController implements AutoCloseable {
     private final NPC npc;
     private final FollowOptions options;
     private final WallClimber climber;
+    private NavigatorParameters activeParameters;
+    private StuckAction previousStuckAction;
+    private final StuckAction recoveryAction;
     private BukkitTask task;
     private Player target;
     private Location destination;
     private double maxPlayerDistance, resumePlayerDistance;
-    private boolean waiting;
+    private boolean waiting, stopping;
     private boolean closed, climbing;
     private int retryTicks, stuckTicks, recoveryTicks;
     private record PendingRecovery(Location from, Location landing) {}
@@ -34,6 +39,7 @@ public final class FollowController implements AutoCloseable {
     FollowController(Plugin plugin, NPC npc, FollowOptions options) {
         this.plugin = plugin;
         this.npc = npc;
+        this.recoveryAction = (ignoredNpc, ignoredNavigator) -> !isLeading() && options.teleportRecovery() && recover();
         this.options = options;
         this.climber = new WallClimber(options.openDoors());
     }
@@ -41,6 +47,12 @@ public final class FollowController implements AutoCloseable {
     public Player target() { return target; }
     public boolean isFollowing() { return target != null && !closed; }
     boolean follows(Player player) { return target != null && target.getUniqueId().equals(player.getUniqueId()); }
+    Runnable deferredRecovery(Player player) {
+        BukkitTask scheduledFor = task;
+        return () -> {
+            if (task == scheduledFor && target == player && !closed) teleportCloser(player);
+        };
+    }
     private boolean valid() {
         return npc.isSpawned() && npc.getEntity() instanceof LivingEntity living && living.isValid();
     }
@@ -49,24 +61,38 @@ public final class FollowController implements AutoCloseable {
     /** Starts or retargets one session. Repeated calls with the same player do not restart navigation. */
     public boolean follow(Player player) {
         Objects.requireNonNull(player);
-        if (closed || !valid() || !player.isOnline() || player.isDead()) return false;
+        if (closed || stopping || !valid() || !player.isOnline() || player.isDead()) return false;
         if (follows(player) && task != null && !isLeading()) return true;
+        return start(player, null);
+    }
+    private boolean start(Player player, Location route) {
         stop();
-        target = player;
-        previousTargetLocation = player.getLocation();
+        if (closed || !valid() || !player.isOnline() || player.isDead()) return false;
         Navigator navigator = npc.getNavigator();
         navigator.getDefaultParameters().range(options.range()).speedModifier(options.walkSpeed())
                 .distanceMargin(Math.min(2, options.stopDistance())).useNewPathfinder(true)
-                .updatePathRate(options.updatePathTicks()).stationaryTicks(options.stationaryTicks())
-                .stuckAction((ignoredNpc, ignoredNavigator) -> options.teleportRecovery() && target != null && recover());
+                .updatePathRate(options.updatePathTicks()).stationaryTicks(options.stationaryTicks());
         npc.data().setPersistent("pathfinder-open-doors", options.openDoors());
         npc.data().setPersistent("activation-range", (int) Math.ceil(options.range()));
         if (options.openDoors() && !navigator.getDefaultParameters().hasExaminer(DoorExaminer.class)) {
             navigator.getDefaultParameters().examiner(new DoorExaminer());
         }
-        navigator.setTarget(player, false);
-        task = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
-        return true;
+        previousTargetLocation = player.getLocation();
+        BukkitTask started = plugin.getServer().getScheduler().runTaskTimer(plugin, this::tick, 1L, 1L);
+        target = player;
+        destination = route;
+        task = started;
+        // setTarget fires synchronous Citizens events. A listener can stop or replace this run.
+        try {
+            activeParameters = navigator.getDefaultParameters();
+            previousStuckAction = activeParameters.stuckAction();
+            activeParameters.stuckAction(recoveryAction);
+            if (!isLeading()) navigator.setTarget(player, false);
+            return task == started;
+        } catch (RuntimeException ex) {
+            if (task == started) stop();
+            throw ex;
+        }
     }
 
     /** Leads a player to a fixed destination, waiting with hysteresis when they fall behind. */
@@ -75,16 +101,13 @@ public final class FollowController implements AutoCloseable {
         if (destination.getWorld() == null || !Double.isFinite(maxDistance) || maxDistance <= 0
                 || !Double.isFinite(resumeDistance) || resumeDistance < 0 || resumeDistance >= maxDistance)
             throw new IllegalArgumentException("Lead distances require 0 <= resume < max");
+        Objects.requireNonNull(player);
+        if (closed || stopping || !valid() || !player.isOnline() || player.isDead()) return false;
         if (follows(player) && task != null && destination.equals(this.destination)
                 && maxDistance == maxPlayerDistance && resumeDistance == resumePlayerDistance) return true;
-        stop();
-        if (!follow(player)) return false;
-        npc.getNavigator().cancelNavigation();
-        this.destination = destination.clone();
         maxPlayerDistance = maxDistance;
         resumePlayerDistance = resumeDistance;
-        npc.getNavigator().getDefaultParameters().stuckAction((ignoredNpc, ignoredNavigator) -> false);
-        return true;
+        return start(player, destination.clone());
     }
     public boolean isLeading() { return destination != null; }
     public boolean isWaiting() { return isLeading() && waiting; }
@@ -270,6 +293,15 @@ public final class FollowController implements AutoCloseable {
         if (valid() && entity() instanceof Player body) body.setSprinting(false);
     }
     public void stop() {
+        if (stopping) return;
+        stopping = true;
+        try {
+            stopNavigation();
+        } finally {
+            stopping = false;
+        }
+    }
+    private void stopNavigation() {
         if (task != null) task.cancel();
         pendingRecovery = null;
         recoveryTicks = 0;
@@ -281,7 +313,12 @@ public final class FollowController implements AutoCloseable {
             entity().leaveVehicle();
         }
         resetMotion();
+        if (activeParameters != null && activeParameters.stuckAction() == recoveryAction) {
+            activeParameters.stuckAction(previousStuckAction);
+        }
+        activeParameters = null;
+        previousStuckAction = null;
         if (npc.getNavigator() != null) npc.getNavigator().cancelNavigation();
     }
-    @Override public void close() { if (!closed) { stop(); closed = true; } }
+    @Override public void close() { if (!closed) { closed = true; stop(); } }
 }

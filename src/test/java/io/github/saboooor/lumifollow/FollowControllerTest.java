@@ -76,10 +76,14 @@ class FollowControllerTest {
     @Test void leadingWaitsAcrossWorldsAndStopsAtDestination() {
         Location destination = new Location(world, 30, 64, 0);
         controller.lead(target, destination, 10, 7);
-        when(target.getLocation()).thenReturn(new Location(mock(World.class), 0, 64, 0));
+        // Location holds a weak world reference. Keep it loaded through the player.
+        World otherWorld = mock(World.class);
+        when(target.getWorld()).thenReturn(otherWorld);
+        when(target.getLocation()).thenReturn(new Location(otherWorld, 0, 64, 0));
         controller.tick();
         assertTrue(controller.isWaiting());
         when(body.getLocation()).thenReturn(destination);
+        when(target.getWorld()).thenReturn(world);
         when(target.getLocation()).thenReturn(destination);
         clearInvocations(navigator);
         controller.tick();
@@ -88,6 +92,90 @@ class FollowControllerTest {
         controller.stop();
         assertFalse(controller.isLeading());
     }
+    @Test void navigationCallbackCanReleaseTheControllerDuringStartup() {
+        try (LumiFollow service = new LumiFollow(plugin)) {
+            var session = service.controller(npc, FollowOptions.defaults());
+            doAnswer(call -> { service.release(npc); return null; }).when(navigator).setTarget(target, false);
+            assertFalse(session.follow(target));
+            assertFalse(session.isFollowing());
+            assertTrue(service.controllers().isEmpty());
+            verify(task).cancel();
+        }
+    }
+
+    @Test void shutdownAllowsNestedReleaseOfAnotherController() {
+        LumiFollow service = new LumiFollow(plugin);
+        NPC second = mock(NPC.class);
+        Navigator otherNavigator = mock(Navigator.class);
+        when(second.getNavigator()).thenReturn(otherNavigator);
+        var firstSession = service.controller(npc, FollowOptions.defaults());
+        var secondSession = service.controller(second, FollowOptions.defaults());
+        doAnswer(call -> { service.release(second); return null; }).when(navigator).cancelNavigation();
+        doAnswer(call -> { service.release(npc); return null; }).when(otherNavigator).cancelNavigation();
+        assertDoesNotThrow(service::close);
+        assertTrue(service.controllers().isEmpty());
+        assertFalse(firstSession.follow(target));
+        assertFalse(secondSession.follow(target));
+        verify(navigator).cancelNavigation();
+        verify(otherNavigator).cancelNavigation();
+    }
+
+    @Test void stopRestoresThePriorCitizensCallbackUnlessAnotherPluginReplacedIt() {
+        StuckAction original = mock(StuckAction.class);
+        when(parameters.stuckAction()).thenReturn(original);
+        controller.follow(target);
+        var installed = org.mockito.ArgumentCaptor.forClass(StuckAction.class);
+        verify(parameters).stuckAction(installed.capture());
+        when(parameters.stuckAction()).thenReturn(installed.getValue());
+        controller.stop();
+        verify(parameters).stuckAction(original);
+
+        when(parameters.stuckAction()).thenReturn(original);
+        controller.follow(target);
+        when(parameters.stuckAction()).thenReturn(mock(StuckAction.class));
+        controller.close();
+        verify(parameters, times(1)).stuckAction(original);
+    }
+
+    @Test void cancellationCallbackCannotRestartAClosingController() {
+        controller.follow(target);
+        doAnswer(call -> {
+            assertFalse(controller.follow(target));
+            controller.stop();
+            return null;
+        }).when(navigator).cancelNavigation();
+        controller.close();
+        verify(task).cancel();
+        assertFalse(controller.isFollowing());
+    }
+
+    @Test void navigationStartupFailureLeavesNoRunningTask() {
+        doThrow(new IllegalStateException("despawned")).when(navigator).setTarget(target, false);
+        assertThrows(IllegalStateException.class, () -> controller.follow(target));
+        assertFalse(controller.isFollowing());
+        verify(task).cancel();
+    }
+
+    @Test void startingALeadDoesNotBrieflyTargetThePlayer() {
+        assertTrue(controller.lead(target, new Location(world, 30, 64, 0), 10, 7));
+        verify(navigator, never()).setTarget(target, false);
+    }
+
+    @Test void deferredTeleportDoesNotAffectAReplacementSession() {
+        try (var service = new LumiFollow(plugin); var safe = mockStatic(SafeLocations.class)) {
+            service.follow(npc, target, FollowOptions.defaults());
+            var event = mock(org.bukkit.event.player.PlayerChangedWorldEvent.class);
+            when(event.getPlayer()).thenReturn(target);
+            service.onWorldChange(event);
+            var pending = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).runTask(eq(plugin), pending.capture());
+            service.release(npc);
+            service.follow(npc, target, FollowOptions.defaults());
+            pending.getValue().run();
+            safe.verifyNoInteractions();
+        }
+    }
+
     @Test void repeatedFollowingDoesNotCreateDuplicateTasksAndStopCanResume() {
         assertTrue(controller.follow(target));
         assertTrue(controller.follow(target));
