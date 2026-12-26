@@ -6,10 +6,9 @@ depend: [Citizens, BeautyQuests]
 description: Configurable BeautyQuests NPC escort stages.
 commands:
   lumifollow:
-    description: Inspect LumiFollow status, reload escort profiles, or release NPC leases.
-    usage: /<command> <status|reload|release <npc-id|all>>
+    description: Manage NPC dialogs, inspect escorts, reload profiles, or release NPC leases.
+    usage: /<command> <dialog|close|status|reload|release <npc-id|all>>
     aliases: [lf]
-    permission: lumifollow.admin
 permissions:
   lumifollow.admin:
     description: Allows reloading LumiFollow and managing active NPC escort leases.

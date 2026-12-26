@@ -69,11 +69,38 @@ class LumiFollowCommandTest {
         assertTrue(leases.snapshot().isEmpty());
     }
 
+    @Test void pluginDescriptorLetsBukkitDispatchPlayerCommands() throws Exception {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        try (var stream = getClass().getResourceAsStream("/plugin.yml")) {
+            assertNotNull(stream);
+            config.load(new java.io.InputStreamReader(stream, java.nio.charset.StandardCharsets.UTF_8));
+        }
+        assertTrue(config.isConfigurationSection("commands.lumifollow"));
+        assertFalse(config.isSet("commands.lumifollow.permission"));
+        assertEquals("op", config.getString("permissions.lumifollow.admin.default"));
+    }
+
+    @Test void ordinaryPlayersCannotRunOrCompleteAdminCommands() {
+        var player = mock(org.bukkit.entity.Player.class);
+        for (String[] args : List.of(new String[0], new String[]{"status"}, new String[]{"reload"},
+                new String[]{"release", "all"}, new String[]{"release", "7"})) {
+            assertTrue(commandExecutor.onCommand(player, command, "lf", args));
+        }
+        verify(player, times(5)).sendMessage(contains("do not have permission"));
+        verify(plugin, never()).reloadPluginConfig();
+        verify(plugin, never()).releaseAllLeases();
+        verify(plugin, never()).releaseNpcLease(anyInt());
+        assertEquals(List.of("dialog", "close"), commandExecutor.onTabComplete(player, command, "lf", new String[]{""}));
+        assertEquals(List.of("dialog"), commandExecutor.onTabComplete(player, command, "lf", new String[]{"D"}));
+        assertTrue(commandExecutor.onTabComplete(player, command, "lf", new String[]{"release", ""}).isEmpty());
+    }
+
     @Test void closeAndDialogSubcommandsWorkForPlayersWithoutAdminPermission() {
         org.bukkit.entity.Player player = mock(org.bukkit.entity.Player.class);
         when(player.hasPermission("lumifollow.admin")).thenReturn(false);
         assertTrue(commandExecutor.onCommand(player, command, "lumifollow", new String[]{"close"}));
 
+        verify(player).closeDialog();
         when(plugin.openActiveDialog(player)).thenReturn(true);
         assertTrue(commandExecutor.onCommand(player, command, "lumifollow", new String[]{"dialog"}));
         verify(plugin).openActiveDialog(player);

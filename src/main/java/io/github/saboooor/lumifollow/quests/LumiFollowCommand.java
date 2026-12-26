@@ -13,7 +13,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
-/** Admin command for reloading escort profiles, inspecting active sessions/leases, and releasing stuck NPCs. */
+/** Player dialog controls and permission-gated escort administration. */
 public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
     private final LumiFollowPlugin plugin;
 
@@ -23,15 +23,15 @@ public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public boolean onCommand(CommandSender sender, Command command, String label, String[] args) {
-        if (args.length > 0 && "close".equalsIgnoreCase(args[0])) {
-            return true;
-        }
-        if (args.length > 0 && "dialog".equalsIgnoreCase(args[0])) {
+        String sub = args.length == 0 ? "status" : args[0].toLowerCase(Locale.ROOT);
+        if (sub.equals("dialog") || sub.equals("close")) {
             if (!(sender instanceof Player player)) {
-                sender.sendMessage("§cOnly players can open an NPC dialog.");
+                sender.sendMessage("§cOnly players can use NPC dialogs.");
                 return true;
             }
-            if (!plugin.openActiveDialog(player)) {
+            if (sub.equals("close")) {
+                player.closeDialog();
+            } else if (!plugin.openActiveDialog(player)) {
                 player.sendMessage("§7You have no active NPC dialog.");
             }
             return true;
@@ -40,13 +40,12 @@ public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
             sender.sendMessage("§cYou do not have permission to use this command.");
             return true;
         }
-        String sub = args.length == 0 ? "status" : args[0].toLowerCase(Locale.ROOT);
         return switch (sub) {
             case "reload" -> handleReload(sender);
             case "status" -> handleStatus(sender);
             case "release" -> handleRelease(sender, args);
             default -> {
-                sender.sendMessage("§eUsage: /" + label + " <status|reload|release <npc-id|all>>");
+                sender.sendMessage("§eUsage: /" + label + " <dialog|close|status|reload|release <npc-id|all>>");
                 yield true;
             }
         };
@@ -110,14 +109,17 @@ public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
 
     @Override
     public List<String> onTabComplete(CommandSender sender, Command command, String alias, String[] args) {
-        if (!sender.hasPermission("lumifollow.admin")) return List.of();
+        boolean admin = sender.hasPermission("lumifollow.admin");
         if (args.length == 1) {
+            List<String> commands = new ArrayList<>();
+            if (sender instanceof Player) commands.addAll(List.of("dialog", "close"));
+            if (admin) commands.addAll(List.of("status", "reload", "release"));
             String prefix = args[0].toLowerCase(Locale.ROOT);
-            return List.of("status", "reload", "release").stream()
+            return commands.stream()
                     .filter(opt -> opt.startsWith(prefix))
                     .toList();
         }
-        if (args.length == 2 && "release".equalsIgnoreCase(args[0])) {
+        if (admin && args.length == 2 && "release".equalsIgnoreCase(args[0])) {
             String prefix = args[1].toLowerCase(Locale.ROOT);
             List<String> suggestions = new ArrayList<>();
             suggestions.add("all");
