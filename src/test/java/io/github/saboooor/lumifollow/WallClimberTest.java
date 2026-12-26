@@ -20,7 +20,7 @@ class WallClimberTest {
     private final World world = mock(World.class);
     private final LivingEntity entity = mock(LivingEntity.class);
     private final Player target = mock(Player.class);
-    private final WallClimber climber = new WallClimber();
+    private final WallClimber climber = new WallClimber(FollowOptions.defaults().withDoors(true, 2));
     private boolean ceiling;
 
     private void terrain(int wallHeight) {
@@ -132,6 +132,40 @@ class WallClimberTest {
         climber.approachWhenNoPath(entity, target);
         verify(entity).setVelocity(new Vector(0.18, -0.15, 0));
         verify(entity).setFallDistance(0);
+    }
+
+    @Test void doorScanReadsEachBlockOnlyOnceOnAStraightPath() {
+        terrain(0);
+        when(target.getLocation()).thenReturn(new Location(world, 4.5, 64, 0.5));
+        assertFalse(climber.openDoorsInWay(entity, target));
+        // Fifteen samples collapse to three columns, with three blocks per column.
+        verify(world, times(9)).getBlockAt(anyInt(), anyInt(), anyInt());
+        verify(world, times(3)).isChunkLoaded(0, 0);
+    }
+
+    @Test void scanCoversNegativeCoordinatesAndSkipsUnloadedColumns() {
+        terrain(0);
+        when(entity.getLocation()).thenReturn(new Location(world, 0.1, 64, 0.5));
+        when(target.getLocation()).thenReturn(new Location(world, -5, 64, 0.5));
+        when(world.isChunkLoaded(-1, 0)).thenReturn(false);
+        assertFalse(climber.openDoorsInWay(entity, target));
+        verify(world, times(3)).isChunkLoaded(-1, 0);
+        verify(world, times(3)).getBlockAt(eq(0), anyInt(), eq(0));
+        verify(world, never()).getBlockAt(intThat(x -> x < 0), anyInt(), anyInt());
+    }
+
+    @Test void disabledAutoCloseDoesNotRetainDoorsFromEitherOpeningPath() {
+        terrain(3);
+        var noClose = new WallClimber(FollowOptions.defaults());
+        var door = mock(Block.class);
+        var data = mock(org.bukkit.block.data.Openable.class);
+        when(door.getBlockData()).thenReturn(data);
+        when(world.getBlockAt(1, 64, 0)).thenReturn(door);
+        assertTrue(noClose.openDoorsInWay(entity, target));
+        assertFalse(noClose.tick(entity, target, 6, 100));
+        clearInvocations(door);
+        noClose.closeAllOpenedDoors(entity);
+        verifyNoInteractions(door);
     }
 
     @Test void opensDoorInWayWhenApproachingTarget() {

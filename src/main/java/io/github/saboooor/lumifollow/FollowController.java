@@ -34,7 +34,7 @@ public final class FollowController implements AutoCloseable {
         this.plugin = plugin;
         this.npc = npc;
         this.options = options;
-        this.climber = new WallClimber(options.openDoors());
+        this.climber = new WallClimber(options);
     }
     public FollowOptions options() { return options; }
     public Player target() { return target; }
