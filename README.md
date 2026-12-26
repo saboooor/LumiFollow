@@ -186,6 +186,12 @@ the player or mounts their vehicle. Citizens handles route pathfinding and doors
 Both the player and NPC must reach the destination before the objective completes.
 Existing profiles without `lead-player` retain follow behavior.
 
+To tell players why a guide has stopped, set `messages.lead-waiting` and
+`messages.lead-resumed` in `config.yml`. Each message is sent to the escorted
+player once per change in waiting state. Use `{npc}` for the guide's name and
+`{resume_distance}` for the distance in blocks. Both messages are optional.
+Omit a key or leave it blank to keep that transition silent.
+
 The Java API is `service.lead(npc, player, destination, options, 10, 7)`.
 
 ## Soliciting a player

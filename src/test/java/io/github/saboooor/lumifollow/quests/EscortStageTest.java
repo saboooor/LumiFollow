@@ -374,6 +374,40 @@ class EscortStageTest {
         }
     }
 
+    @Test void leadMessagesAreOptInAndSentOncePerTransition() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        when(plugin.getConfig()).thenReturn(config);
+        var route = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, null, false, false, -1, true, 10, 7);
+        when(plugin.profile("route")).thenReturn(route);
+        when(npc.getName()).thenReturn("Guide");
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        var leader = mock(FollowController.class);
+        when(leader.isLeading()).thenReturn(true);
+        when(plugin.following.lead(eq(npc), eq(player), any(), eq(route.options()), eq(10d), eq(7d)))
+                .thenReturn(leader);
+        World world = player.getLocation().getWorld();
+        try (var citizens = mockStatic(CitizensAPI.class); var bukkit = mockStatic(Bukkit.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            when(leader.isWaiting()).thenReturn(true, false);
+            stage.tick();
+            stage.tick();
+            verify(player, never()).sendMessage(anyString());
+
+            config.set("messages.lead-waiting", "{npc} needs you within {resume_distance} blocks.");
+            config.set("messages.lead-resumed", "Follow {npc}.");
+            when(leader.isWaiting()).thenReturn(false, true, true, false, false);
+            for (int i = 0; i < 5; i++) stage.tick();
+            verify(player).sendMessage("Guide needs you within 7.0 blocks.");
+            verify(player).sendMessage("Follow Guide.");
+            verify(player, times(2)).sendMessage(anyString());
+        }
+    }
+
     @Test void clickingEscortedNpcOpensConfiguredProfileDialog() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
