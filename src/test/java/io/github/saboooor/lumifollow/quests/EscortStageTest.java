@@ -128,6 +128,71 @@ class EscortStageTest {
         verify(controller, never()).finishStage(any());
     }
 
+    @Test void missingProfileOnReloadReleasesNpcAndResumesWhenRestored() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        when(plugin.profile("route")).thenReturn(profile)
+                .thenThrow(new IllegalArgumentException("Missing route")).thenReturn(profile);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            assertFalse(stage.reloadProfile());
+            assertNull(leases.owner(npc));
+            verify(plugin.following).release(npc);
+            stage.tick();
+            verify(plugin.following).follow(npc, player, profile.options());
+            assertTrue(stage.reloadProfile());
+            stage.tick();
+            verify(plugin.following, times(2)).follow(npc, player, profile.options());
+        }
+    }
+
+    @Test void changedMovementOptionsReplaceControllerWithoutLosingLeaseOrOrigin() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        Location origin = new Location(mock(World.class), 2, 64, 0);
+        when(npcEntityLocation().clone()).thenReturn(origin);
+        var updated = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options().withDoors(false),
+                EscortProfile.EndPolicy.RETURN_TO_START, null, false, false, -1);
+        when(plugin.profile("route")).thenReturn(profile, profile, updated);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            Object lease = leases.owner(npc);
+            assertTrue(stage.reloadProfile());
+            verify(plugin.following, never()).release(npc);
+            assertTrue(stage.reloadProfile());
+            verify(plugin.following).release(npc);
+            assertSame(lease, leases.owner(npc));
+            stage.tick();
+            verify(plugin.following).follow(npc, player, updated.options());
+            stage.ended(quester);
+            verify(npc).teleport(eq(origin), any());
+        }
+    }
+
+    @Test void oneInvalidProfileDoesNotPreventOtherStagesFromReloading() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("escorts.invalid.npc-id", 4);
+        config.set("escorts.valid.npc-id", 7);
+        config.set("escorts.valid.destination.world", "world");
+        config.set("escorts.valid.destination.x", 10);
+        config.set("escorts.valid.destination.y", 64);
+        config.set("escorts.valid.destination.z", 0);
+        when(plugin.getConfig()).thenReturn(config);
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        when(plugin.reloadPluginConfig()).thenCallRealMethod();
+        var active = mock(EscortStage.class);
+        plugin.stages.add(active);
+        assertEquals(1, plugin.reloadPluginConfig());
+        verify(active).reloadProfile();
+        verify(plugin.getLogger()).warning(contains("invalid"));
+    }
+
     @Test void returnToStartPolicyTeleportsNpcBackToSnapshotOriginOnRelease() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);

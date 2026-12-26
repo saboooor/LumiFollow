@@ -136,8 +136,12 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
             for (String key : section.getKeys(false)) {
                 ConfigurationSection sub = section.getConfigurationSection(key);
                 if (sub != null && sub.getInt("npc-id", -1) >= 0) {
-                    EscortProfile.read(sub);
-                    validCount++;
+                    try {
+                        EscortProfile.read(sub);
+                        validCount++;
+                    } catch (IllegalArgumentException ex) {
+                        getLogger().warning("Skipping invalid escort profile '" + key + "': " + ex.getMessage());
+                    }
                 }
             }
         }
