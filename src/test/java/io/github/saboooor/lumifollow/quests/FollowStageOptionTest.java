@@ -45,6 +45,7 @@ class FollowStageOptionTest {
         var field = LumiFollowPlugin.class.getDeclaredField("leases");
         field.setAccessible(true); field.set(plugin, new NpcLeases());
         plugin.following = mock(LumiFollow.class);
+        when(plugin.configuredDialog(anyString())).thenCallRealMethod();
         when(plugin.isEnabled()).thenReturn(true);
         doCallRealMethod().when(plugin).registerFollowOption();
         plugin.registerFollowOption(); // Register before the consuming plugin's custom stage exists.
@@ -326,6 +327,37 @@ class FollowStageOptionTest {
         option.save(saved);
         assertEquals(30, saved.getInt("close-doors-delay-ticks"));
         assertTrue(saved.getBoolean("mount-vehicles"));
+    }
+
+    @Test void sharedDialogNameSurvivesSaveAndTracksReloadedDefinitions() {
+        var yaml = new YamlConfiguration();
+        yaml.set("dialog", "guide");
+        option.load(yaml);
+        var saved = new YamlConfiguration();
+        option.clone().save(saved);
+        assertEquals("guide", saved.getString("dialog"));
+
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.getName()).thenReturn("Alex");
+        var config = new YamlConfiguration();
+        when(plugin.getConfig()).thenReturn(config);
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            option.stageUpdated(quester, controller);
+            assertFalse(option.openDialog(player));
+            config.set("dialogs.guide.title", "Welcome {player}");
+            config.set("dialogs.guide.actions", List.of(Map.of("label", "Help", "command", "/help")));
+            assertTrue(option.openDialog(player));
+            verify(plugin).showDialog(eq(player), argThat(d -> d.title().equals("Welcome Alex")));
+            config.set("dialogs.guide.permission", "guide.read");
+            assertFalse(option.openDialog(player));
+            config.set("dialogs.guide", null);
+            assertFalse(option.openDialog(player));
+            verify(plugin, times(1)).showDialog(eq(player), any());
+        }
     }
 
     @Test void clickingNpcOpensResolvedCartelEnforcerDialogAndNotifiesOtherPlayers() {

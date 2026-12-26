@@ -148,8 +148,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
             if (raw.equalsIgnoreCase("none") || raw.equalsIgnoreCase("false")) {
                 dialogDisabled = true;
             } else if (!raw.isEmpty()) {
+                // Resolve names when opened so plugin config reloads also update running quests.
                 dialogPreset = raw;
-                dialog = NpcDialog.preset(raw);
             }
         }
     }
@@ -250,10 +250,7 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     }
     private NpcDialog effectiveDialog(StageController controller) {
         if (dialogDisabled) return null;
-        if (dialogPreset != null && !dialogSection) {
-            NpcDialog configured = plugin.configuredDialog(dialogPreset);
-            if (configured != null) return configured;
-        }
+        if (dialogPreset != null && !dialogSection) return plugin.configuredDialog(dialogPreset);
         if (dialog != null) return dialog;
         if (controller.getStageType() != null && CARTEL_STAGE_TYPE.equals(controller.getStageType().getID())) {
             NpcDialog configured = plugin.configuredDialog("cartel-enforcer");
