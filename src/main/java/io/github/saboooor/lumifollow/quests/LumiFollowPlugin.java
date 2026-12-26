@@ -36,6 +36,8 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
     static final String DEFAULT_ROLE_KEY = "lumidrugs-cartel-role";
     final Set<EscortStage> stages = Collections.newSetFromMap(new IdentityHashMap<>());
     final Set<FollowStageOption<?>> followOptions = Collections.newSetFromMap(new IdentityHashMap<>());
+    // BeautyQuests loads this option for every stage. Dispatch only to options with questers.
+    final Set<FollowStageOption<?>> activeFollowOptions = Collections.newSetFromMap(new IdentityHashMap<>());
     final NpcLeases leases = new NpcLeases();
     LumiFollow following;
     private int lastNpcRetryTick = -1;
@@ -88,7 +90,7 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
                     }
                 }));
         task = getServer().getScheduler().runTaskTimer(this, () -> {
-            for (FollowStageOption<?> option : List.copyOf(followOptions)) {
+            for (FollowStageOption<?> option : List.copyOf(activeFollowOptions)) {
                 try { option.tick(); }
                 catch (RuntimeException exception) {
                     option.stopAll();
@@ -181,8 +183,8 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
     }
     boolean handleNpcClick(Player clicker, NPC npc) {
         if (clicker == null || npc == null || !npc.isSpawned()) return false;
-        if (followOptions != null) {
-            for (FollowStageOption<?> option : List.copyOf(followOptions)) {
+        if (activeFollowOptions != null) {
+            for (FollowStageOption<?> option : List.copyOf(activeFollowOptions)) {
                 if (option.handleClick(clicker, npc)) return true;
             }
         }
@@ -242,8 +244,8 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
     }
     boolean openActiveDialog(Player player) {
         if (player == null) return false;
-        if (followOptions != null) {
-            for (FollowStageOption<?> option : List.copyOf(followOptions)) {
+        if (activeFollowOptions != null) {
+            for (FollowStageOption<?> option : List.copyOf(activeFollowOptions)) {
                 if (option.openDialog(player)) return true;
             }
         }
@@ -385,7 +387,8 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         if (task != null) task.cancel();
         for (EscortStage stage : List.copyOf(stages)) stage.stopAll();
         stages.clear();
-        for (FollowStageOption<?> option : List.copyOf(followOptions)) option.stopAll();
+        for (FollowStageOption<?> option : List.copyOf(activeFollowOptions)) option.stopAll();
+        activeFollowOptions.clear();
         followOptions.clear();
         leases.clear();
         if (following != null) following.close();
