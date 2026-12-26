@@ -133,6 +133,9 @@ public final class FollowController implements AutoCloseable {
         double distance = here.distanceSquared(goal);
         if (options.mountVehicles()) {
             Entity vehicle = target.getVehicle();
+            if (entity().isInsideVehicle() && (vehicle == null || !vehicle.isValid() || entity().getVehicle() != vehicle)) {
+                if (!entity().leaveVehicle() || closed || target == null || !valid()) return;
+            }
             if (vehicle != null && vehicle.isValid()) {
                 if (entity().getVehicle() == vehicle) {
                     if (npc.getNavigator().isNavigating()) npc.getNavigator().cancelNavigation();
@@ -149,8 +152,6 @@ public final class FollowController implements AutoCloseable {
                         return;
                     }
                 }
-            } else if (entity().isInsideVehicle()) {
-                entity().leaveVehicle();
             }
         }
         if (distance > options.range() * options.range() && options.teleportRecovery()) {
@@ -206,10 +207,16 @@ public final class FollowController implements AutoCloseable {
         if (pendingRecovery != null || isLeading() || closed || !valid() || player == null
                 || !player.isOnline() || player.isDead() || !options.teleportRecovery()) return false;
         if (!options.crossWorld() && !entity().getWorld().equals(player.getWorld())) return false;
+        // Citizens teleports the root vehicle and its passengers along with the NPC.
+        LivingEntity body = entity();
+        Entity vehicle = body.getVehicle();
+        if (!body.getPassengers().isEmpty() || (vehicle != null && vehicle == player.getVehicle())) return false;
         Location origin = player.getLocation();
         Location safe = SafeLocations.findNear(origin, 4, 8);
         if (safe == null) safe = SafeLocations.findNear(origin, 2, 5);
         if (safe == null) return false;
+        if (vehicle != null && (!body.leaveVehicle() || closed || !valid() || entity() != body
+                || body.isInsideVehicle() || !body.getPassengers().isEmpty())) return false;
         Location old = entity().getLocation();
         if (!teleport(safe)) {
             // Citizens may defer cross-world movement. Confirm arrival on a later tick
