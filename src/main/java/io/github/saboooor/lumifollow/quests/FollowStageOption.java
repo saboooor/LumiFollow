@@ -144,6 +144,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
             throw new IllegalArgumentException("Invalid solicitation settings");
         npcData = section.getString("npc-data", "npc");
         if (npcData == null || npcData.isBlank()) throw new IllegalArgumentException("LumiFollow npc-data must not be blank");
+        if (soliciting && statusData.equals(npcData))
+            throw new IllegalArgumentException("LumiFollow status-data and npc-data must be different");
         options = FollowOptions.read(section, true, false);
         dialog = null;
         dialogPreset = null;
@@ -206,6 +208,7 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         StageController controller = getStageController().orElse(null);
         if (controller == null || !enabled || !plugin.isEnabled()) { stopAll(); return; }
         for (var entry : List.copyOf(sessions.entrySet())) {
+            if (sessions.get(entry.getKey()) != entry.getValue()) continue;
             if (!controller.hasStarted(entry.getKey())) stageEnd(entry.getKey(), controller);
             else follow(entry.getKey(), entry.getValue(), controller);
         }
@@ -216,22 +219,30 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         String value = controller.getData(quester, npcData, String.class);
         NPC npc = resolve(value);
         if (session.npc != null && session.npc != npc) release(session);
-        if (npc == null || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity)) { release(session); return; }
+        if (npc == null || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity living)) { release(session); return; }
         if (!plugin.leases.acquire(npc, session)) return;
         session.npc = npc;
         if (soliciting) {
-            if (session.solicitation == null) session.solicitation = new Solicitation(solicitationRadius, approachTimeoutSeconds);
-            Solicitation.State state = session.solicitation.update((LivingEntity) npc.getEntity(), player);
-            String status = state.name();
-            // Set before publishing: updateObjective can synchronously notify stageUpdated.
-            if (!status.equals(session.published)) {
-                session.published = status;
-                controller.updateObjective(quester, statusData, status);
-            }
-            if (sessions.get(quester) != session || !controller.hasStarted(quester)) return;
+            Solicitation.State state = updateSolicitation(quester, session, controller, living, player);
+            if (!ownsNpc(quester, session, npc, controller)) return;
             if (state == Solicitation.State.TIMED_OUT) { plugin.following.stop(npc); return; }
         }
         plugin.following.follow(npc, player, options);
+    }
+    private Solicitation.State updateSolicitation(Quester quester, Session session, StageController controller,
+                                                 LivingEntity living, Player player) {
+        if (session.solicitation == null) session.solicitation = new Solicitation(solicitationRadius, approachTimeoutSeconds);
+        Solicitation.State state = session.solicitation.update(living, player);
+        // BeautyQuests can synchronously change the NPC or end the stage while publishing.
+        if (!state.name().equals(session.published)) {
+            session.published = state.name();
+            controller.updateObjective(quester, statusData, session.published);
+        }
+        return state;
+    }
+    private boolean ownsNpc(Quester quester, Session session, NPC npc, StageController controller) {
+        return sessions.get(quester) == session && session.npc == npc && plugin.leases.owner(npc) == session
+                && controller.hasStarted(quester);
     }
     private NPC resolve(String value) {
         if (value == null) return null;
@@ -273,31 +284,24 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
             Session session = entry.getValue();
             if (!controller.hasStarted(quester)) continue;
             NPC npc = session.npc != null ? session.npc : resolve(controller.getData(quester, npcData, String.class));
-            if (npc == null || !npc.equals(clicked)) continue;
+            if (npc != clicked) continue;
+            Object lease = plugin.leases.owner(npc);
+            if (lease != null && lease != session) continue;
             Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
             if (owner == null || !(owner.equals(clicker) || Objects.equals(owner.getUniqueId(), clicker.getUniqueId()))) {
                 matchedOtherQuester = true;
                 continue;
-            }
-            if (session.npc == null && plugin.leases.acquire(npc, session)) {
-                session.npc = npc;
             }
             if (!(npc.getEntity() instanceof LivingEntity living) || !living.isValid()
                     || !clicker.isOnline() || clicker.isDead()
                     || !clicker.getWorld().equals(living.getWorld())
                     || clicker.getLocation().distanceSquared(living.getLocation()) > 36
                     || !living.hasLineOfSight(clicker)) return false;
+            if (!plugin.leases.acquire(npc, session)) continue;
+            session.npc = npc;
             if (soliciting) {
-                if (session.solicitation == null) {
-                    session.solicitation = new Solicitation(solicitationRadius, approachTimeoutSeconds);
-                }
-                Solicitation.State state = session.solicitation.update(living, clicker);
-                String status = state.name();
-                if (!status.equals(session.published)) {
-                    session.published = status;
-                    controller.updateObjective(quester, statusData, status);
-                }
-                if (sessions.get(quester) != session || !controller.hasStarted(quester)) return true;
+                Solicitation.State state = updateSolicitation(quester, session, controller, living, clicker);
+                if (!ownsNpc(quester, session, npc, controller)) return true;
                 if (state != Solicitation.State.READY) return false;
             }
             if (!activeDialog.permits(clicker)) return false;
@@ -327,8 +331,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
                 if (soliciting && (session.solicitation == null || session.solicitation.state() != Solicitation.State.READY)) {
                     return false;
                 }
-                NPC npc = session.npc != null ? session.npc : resolve(controller.getData(quester, npcData, String.class));
-                if (npc == null) return false;
+                NPC npc = session.npc;
+                if (npc == null || !npc.isSpawned() || plugin.leases.owner(npc) != session) continue;
                 showDialog(player, quester, npc, controller, activeDialog);
                 return true;
             }
