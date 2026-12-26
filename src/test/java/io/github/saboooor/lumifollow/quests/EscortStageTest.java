@@ -171,6 +171,90 @@ class EscortStageTest {
         }
     }
 
+    private EscortStage cloneStage() {
+        var cloneProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, null, true, false, -1, false, 10, 7, NpcDialog.cartelEnforcer());
+        when(plugin.profile("route")).thenReturn(cloneProfile);
+        var stage = new EscortStage(controller, plugin, "route");
+        stage.started(quester);
+        return stage;
+    }
+
+    @Test void adminReleaseBeforeStageEndStillDestroysTheTemporaryClone() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        NPC clone = mock(NPC.class);
+        when(npc.clone()).thenReturn(clone);
+        when(clone.isSpawned()).thenReturn(true);
+        var entity = npc.getEntity();
+        when(clone.getEntity()).thenReturn(entity);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = cloneStage();
+            stage.tick();
+            assertTrue(leases.forceRelease(clone));
+            stage.ended(quester);
+            verify(clone).destroy();
+            verify(npc, never()).destroy();
+        }
+    }
+
+    @Test void clicksNeverCreateUnownedClonesWhileWaitingForFirstTick() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = cloneStage();
+            assertFalse(stage.handleClick(player, npc));
+            verify(npc, never()).clone();
+        }
+    }
+
+    @Test void failedSpawnDestroysCloneAndNextTickCanRetry() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        NPC failed = mock(NPC.class), retry = mock(NPC.class);
+        when(npc.clone()).thenReturn(failed, retry);
+        when(npcEntityLocation().clone()).thenReturn(new Location(mock(World.class), 0, 64, 0));
+        when(retry.isSpawned()).thenReturn(true);
+        var entity = npc.getEntity();
+        when(retry.getEntity()).thenReturn(entity);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = cloneStage();
+            stage.tick();
+            verify(failed).spawn(any(Location.class));
+            verify(failed).destroy();
+            assertTrue(leases.snapshot().isEmpty());
+            stage.tick();
+            verify(plugin.following).follow(eq(retry), eq(player), any());
+            stage.ended(quester);
+            verify(retry).destroy();
+            verify(npc, never()).destroy();
+        }
+    }
+
+    @Test void endingDuringCloneCreationCannotOrphanAnNpc() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        NPC clone = mock(NPC.class);
+        when(clone.isSpawned()).thenReturn(true);
+        var entity = npc.getEntity();
+        when(clone.getEntity()).thenReturn(entity);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = cloneStage();
+            when(npc.clone()).thenAnswer(call -> {
+                stage.ended(quester);
+                return clone;
+            });
+            stage.tick();
+            verify(clone).destroy();
+            assertTrue(leases.snapshot().isEmpty());
+            verifyNoInteractions(plugin.following);
+        }
+    }
+
     @Test void npcDeathFailsObjectiveAndCancelsOrBranchesQuest() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
