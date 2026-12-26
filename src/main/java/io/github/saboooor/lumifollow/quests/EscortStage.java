@@ -30,6 +30,7 @@ public final class EscortStage extends AbstractStage {
         NPC npc;
         Location startLocation;
         boolean cloned;
+        boolean waiting;
         boolean notified;
     }
 
@@ -88,6 +89,7 @@ public final class EscortStage extends AbstractStage {
         }
         session.npc = null;
         session.startLocation = null;
+        session.waiting = false;
         session.cloned = false;
     }
     private void returnNpcOnEnd(Session session) {
@@ -143,10 +145,18 @@ public final class EscortStage extends AbstractStage {
             session.notified = false;
             if (profile.leadPlayer()) {
                 org.bukkit.World world = org.bukkit.Bukkit.getWorld(profile.world());
-                if (world == null) { plugin.following.stop(npc); continue; }
-                plugin.following.lead(npc, player, new Location(world, profile.x(), profile.y(), profile.z()),
+                if (world == null) {
+                    session.waiting = false;
+                    plugin.following.stop(npc);
+                    continue;
+                }
+                var leader = plugin.following.lead(npc, player, new Location(world, profile.x(), profile.y(), profile.z()),
                         profile.options(), profile.maxPlayerDistance(), profile.resumePlayerDistance());
-            } else plugin.following.follow(npc, player, profile.options());
+                if (leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
+            } else {
+                session.waiting = false;
+                plugin.following.follow(npc, player, profile.options());
+            }
             if (profile.arrived(player.getLocation()) && profile.arrived(npc.getEntity().getLocation())
                     && matchesRequirements(player, false)) {
                 ended(quester);
@@ -184,6 +194,16 @@ public final class EscortStage extends AbstractStage {
     private static boolean isDeadOrDespawned(NPC npc) {
         if (!npc.isSpawned() || npc.getEntity() == null) return true;
         return npc.getEntity() instanceof LivingEntity living && living.isDead();
+    }
+    private void updateWaiting(Session session, Player player, boolean waiting) {
+        if (session.waiting == waiting) return;
+        session.waiting = waiting;
+        String key = waiting ? "messages.lead-waiting" : "messages.lead-resumed";
+        String message = plugin.getConfig().getString(key, "");
+        if (message.isBlank()) return;
+        String name = session.npc.getName();
+        player.sendMessage(message.replace("{npc}", name == null || name.isBlank() ? "NPC " + profile.npcId() : name)
+                .replace("{resume_distance}", Double.toString(profile.resumePlayerDistance())));
     }
     private void handleNpcDeath(Quester quester, Player player) {
         String diedMsg = plugin.npcDiedMessage();

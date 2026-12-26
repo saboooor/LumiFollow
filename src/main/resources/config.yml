@@ -3,6 +3,9 @@
 messages:
   npc-busy: "§eYour escort NPC is unavailable or busy. This objective will wait."
   npc-died: "§cYour escort NPC was killed!"
+  # Optional player messages for NPC-led routes. Uncomment either to enable it.
+  # lead-waiting: "§e{npc} is waiting. Get within {resume_distance} blocks to continue."
+  # lead-resumed: "§a{npc} is moving again."
   stage-description: "Escort {npc} to {world} ({x}, {y}, {z})"
 
 escorts:
