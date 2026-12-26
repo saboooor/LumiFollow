@@ -129,6 +129,81 @@ class FollowStageOptionTest {
             verify(controller, never()).finishStage(any());
         }
     }
+    private void enableDialog(boolean soliciting) {
+        var yaml = new YamlConfiguration();
+        yaml.set("dialog", "cartel-enforcer");
+        yaml.set("soliciting", soliciting);
+        option.load(yaml);
+        var world = mock(org.bukkit.World.class);
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.isValid()).thenReturn(true);
+        when(player.getWorld()).thenReturn(world);
+        when(player.getLocation()).thenReturn(new org.bukkit.Location(world, 0, 64, 0));
+        when(player.hasLineOfSight(player)).thenReturn(true);
+        option.stageStart(quester, controller);
+    }
+
+    @Test void busyNpcCannotPublishReadinessOrOpenAnotherSessionsDialog() {
+        enableDialog(true);
+        Object other = new Object();
+        assertTrue(plugin.leases.acquire(npc, other));
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            assertFalse(option.handleClick(player, npc));
+            verify(controller, never()).updateObjective(any(), any(), any());
+            enableDialog(false);
+            assertFalse(option.openDialog(player));
+            verify(plugin, never()).showDialog(any(), any());
+            assertSame(other, plugin.leases.owner(npc));
+        }
+    }
+
+    @Test void clearingNpcDuringStatusPublicationDoesNotRestartReleasedPursuit() {
+        enableDialog(true);
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            doAnswer(call -> {
+                when(controller.getData(quester, "npc", String.class)).thenReturn(null);
+                option.stageUpdated(quester, controller);
+                return null;
+            }).when(controller).updateObjective(quester, "solicitation", "READY");
+            option.tick();
+            verify(plugin.following).release(npc);
+            verify(plugin.following, never()).follow(any(), any(), any());
+            assertNull(plugin.leases.owner(npc));
+        }
+    }
+
+    @Test void losingLeaseDuringClickPublicationSuppressesStaleDialog() {
+        enableDialog(true);
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            doAnswer(call -> {
+                plugin.leases.forceRelease(npc);
+                return null;
+            }).when(controller).updateObjective(quester, "solicitation", "READY");
+            assertTrue(option.handleClick(player, npc));
+            assertFalse(option.openDialog(player));
+            verify(plugin, never()).showDialog(any(), any());
+        }
+    }
+
+    @Test void solicitationCannotOverwriteNpcData() {
+        var yaml = new YamlConfiguration();
+        yaml.set("soliciting", true);
+        yaml.set("status-data", "npc");
+        assertThrows(IllegalArgumentException.class, () -> option.load(yaml));
+    }
+
     @Test void missingOrMalformedNpcDataWaitsWithoutFollowing() {
         enable();
         when(controller.getData(quester, "npc", String.class)).thenReturn(null, "not-a-uuid");
