@@ -119,6 +119,12 @@ LumiFollow opens Paper multi-action dialogs when a player clicks on an NPC. Dial
 - Under top-level `dialogs.<key>` in `plugins/LumiFollow/config.yml` (matched by preset name, `npc-<id>`, or Citizens NPC metadata `lumifollow-dialog` / `lumidrugs-cartel-role`).
 - Programmatically via `service.dialog(npc, NpcDialog)`.
 
+To share one dialog across quests, define it once under `dialogs.guide` in
+`config.yml` and set `dialog: guide` in an escort profile or follow option.
+Configured names take precedence over built-in presets. Use `/lf reload` to
+refresh the definition. A missing name leaves an escort profile unconfigured.
+A follow option keeps moving its NPC and can open the dialog once it is defined.
+
 Built-in presets include `cartel-enforcer` and `cartel-buyer`, which provide the cartel NPC dialogs previously hosted in LumiDrugs. Placeholders such as `{player}`, `{npc}`, `{npc_id}`, and any per-quester BeautyQuests stage data key (such as `{drug}`, `{amount}`, `{delivered}`, `{remaining}`) are resolved automatically when the dialog opens.
 
 ## Movement behavior

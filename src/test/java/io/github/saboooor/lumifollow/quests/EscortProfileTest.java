@@ -43,6 +43,25 @@ class EscortProfileTest {
             assertThrows(IllegalArgumentException.class, () -> EscortProfile.read(yaml));
         }
     }
+    @Test void escortLooksUpSharedDialogsBeforeBuiltInPresets() {
+        var root = new YamlConfiguration();
+        var route = root.createSection("escorts.route", config().getValues(false));
+        route.set("dialog", "guide");
+        root.set("dialogs.guide.preset", "cartel-enforcer");
+        root.set("dialogs.guide.title", "Ask {npc} about {world}");
+        root.set("dialogs.guide.permission", "guide.read");
+        var shared = EscortProfile.read(route).dialog();
+        assertEquals("Ask {npc} about {world}", shared.title());
+        assertEquals("guide.read", shared.permission());
+        route.set("dialog", "cartel-enforcer");
+        assertEquals("Cartel enforcer", EscortProfile.read(route).dialog().title());
+        root.set("dialogs.cartel-enforcer.preset", "cartel-enforcer");
+        root.set("dialogs.cartel-enforcer.title", "Local override");
+        assertEquals("Local override", EscortProfile.read(route).dialog().title());
+        route.set("dialog", "missing");
+        assertThrows(IllegalArgumentException.class, () -> EscortProfile.read(route));
+    }
+
     @Test void readsExtendedLifecycleAndMovementOptions() {
         var yaml = config();
         yaml.set("on-end", "return-home");

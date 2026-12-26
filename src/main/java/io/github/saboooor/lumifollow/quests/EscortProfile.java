@@ -89,7 +89,10 @@ record EscortProfile(int npcId, String world, double x, double y, double z,
         if (section.isConfigurationSection("dialog")) {
             dialog = NpcDialog.read(section.getConfigurationSection("dialog"));
         } else if (section.isString("dialog") && !section.getString("dialog", "").isBlank()) {
-            dialog = NpcDialog.preset(section.getString("dialog"));
+            String name = section.getString("dialog").trim();
+            ConfigurationSection root = section.getRoot();
+            ConfigurationSection shared = root == null ? null : root.getConfigurationSection("dialogs." + name);
+            dialog = shared == null ? NpcDialog.preset(name) : NpcDialog.read(shared);
         }
         return new EscortProfile(section.getInt("npc-id", -1), section.getString("destination.world"),
                 section.getDouble("destination.x"), section.getDouble("destination.y"),
