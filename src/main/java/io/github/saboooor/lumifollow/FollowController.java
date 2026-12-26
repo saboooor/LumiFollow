@@ -170,7 +170,8 @@ public final class FollowController implements AutoCloseable {
         climbing = options.climbing() && climber.tick(entity(), target, options.maxClimbHeight(),
                 options.climbTimeoutTicks(), navigator::cancelNavigation);
         if (!climbing && !navigator.isNavigating()) {
-            climber.approachWhenNoPath(entity(), target, sprinting ? 0.235 : 0.18);
+            climber.approachWhenNoPath(entity(), target, sprinting ? 0.235 : 0.18,
+                    options.climbing() ? options.maxClimbHeight() : 0);
         }
         if (!climbing && (wasClimbing || ++retryTicks >= options.updatePathTicks())) {
             retryTicks = 0;

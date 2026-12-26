@@ -96,6 +96,45 @@ class WallClimberTest {
         assertFalse(climber.tick(entity, target, 6, 1));
     }
 
+    @Test void bothAssistPathsRespectTheConfiguredDropLimit() {
+        terrain(3);
+        when(entity.getLocation()).thenReturn(new Location(world, 1.9, 67, 0.5));
+        when(target.getLocation()).thenReturn(new Location(world, 4, 64, 0.5));
+        when(entity.isOnGround()).thenReturn(true);
+        assertFalse(climber.tick(entity, target, 2, 100));
+        climber.approachWhenNoPath(entity, target, 0.18, 2);
+        climber.approachWhenNoPath(entity, target, 0.18, 0);
+        verify(entity, never()).setVelocity(any());
+        assertTrue(climber.tick(entity, target, 3, 100));
+    }
+
+    @Test void refusesPassableHazardsBetweenTheLedgeAndFloor() {
+        terrain(3);
+        Block fire = mock(Block.class);
+        when(fire.isPassable()).thenReturn(true);
+        when(fire.getType()).thenReturn(Material.FIRE);
+        when(world.getBlockAt(2, 64, 0)).thenReturn(fire);
+        assertFalse(climber.isSafeDrop(new Location(world, 2.5, 67, 0.5),
+                new Location(world, 4, 64, 0.5), 6));
+    }
+
+    @Test void refusesToClimbOntoMagma() {
+        terrain(3);
+        Block magma = mock(Block.class);
+        when(magma.getType()).thenReturn(Material.MAGMA_BLOCK);
+        when(world.getBlockAt(1, 66, 0)).thenReturn(magma);
+        assertFalse(climber.tick(entity, target, 6, 100));
+        verify(entity, never()).setVelocity(any());
+    }
+
+    @Test void dropCheckDoesNotReadAnUnloadedChunk() {
+        assertFalse(climber.isSafeDrop(new Location(world, -0.5, 67, 0.5),
+                new Location(world, -4, 64, 0.5), 6));
+        verify(world).isChunkLoaded(-1, 0);
+        verify(world, never()).getBlockAt(any(Location.class));
+        verify(world, never()).getBlockAt(anyInt(), anyInt(), anyInt());
+    }
+
     @Test void dropsDownToPlayerWhenOnHigherBlocks() {
         terrain(3);
         when(entity.getLocation()).thenReturn(new Location(world, 1.5, 67, 0.5));

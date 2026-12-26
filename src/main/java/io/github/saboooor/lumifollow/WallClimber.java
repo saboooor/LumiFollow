@@ -109,8 +109,8 @@ final class WallClimber {
                         here.getBlockY(), wall.getBlockZ() + 0.5);
                 candidate.setY(here.getBlockY() + height);
                 if (candidate.getY() + 2 >= here.getWorld().getMaxHeight()) break;
-                if (clear(candidate) && !candidate.clone().subtract(0, 1, 0).getBlock().isPassable()
-                        && !candidate.clone().subtract(0, 1, 0).getBlock().isLiquid()) {
+                Block support = candidate.clone().subtract(0, 1, 0).getBlock();
+                if (clear(candidate) && !support.isPassable() && SafeLocations.safeBlock(support)) {
                     landing = candidate.getBlock().getLocation().add(0.5, 0, 0.5);
                     ticks = 0;
                     break;
@@ -149,10 +149,10 @@ final class WallClimber {
     }
 
     void approachWhenNoPath(LivingEntity entity, Player target) {
-        approachWhenNoPath(entity, target, 0.18);
+        approachWhenNoPath(entity, target, 0.18, FollowOptions.defaults().maxClimbHeight());
     }
 
-    void approachWhenNoPath(LivingEntity entity, Player target, double speed) {
+    void approachWhenNoPath(LivingEntity entity, Player target, double speed, int maxDrop) {
         Location here = entity.getLocation();
         if (!here.getWorld().equals(target.getWorld())) return;
         Vector step = target.getLocation().toVector().subtract(here.toVector()).setY(0);
@@ -169,9 +169,10 @@ final class WallClimber {
         if (clear(next)) {
             Vector vel = entity.getVelocity();
             double vy = vel != null ? vel.getY() : 0.0;
-            if (!floor.getBlock().isPassable() && !floor.getBlock().isLiquid()) {
+            Block support = floor.getBlock();
+            if (!support.isPassable() && SafeLocations.safeBlock(support)) {
                 entity.setVelocity(step.setY(vy));
-            } else if (dy > 0.5 && isSafeDrop(next, target.getLocation(), 16)) {
+            } else if (dy > 0.5 && isSafeDrop(next, target.getLocation(), maxDrop)) {
                 entity.setVelocity(new Vector(step.getX(), Math.min(vy, -0.15), step.getZ()));
                 entity.setFallDistance(0);
             }
@@ -179,30 +180,19 @@ final class WallClimber {
     }
 
     boolean isSafeDrop(Location next, Location targetLoc, int maxHeight) {
-        Location floor = next.clone().subtract(0, 0.1, 0);
-        if (!floor.getBlock().isPassable()) return false;
-        int targetY = targetLoc.getBlockY();
-        int maxDrop = Math.max(maxHeight, 16);
-        int minY = Math.max(targetY - 2, next.getBlockY() - maxDrop);
-        minY = Math.max(minY, next.getWorld().getMinHeight());
+        int x = next.getBlockX(), z = next.getBlockZ();
+        var world = next.getWorld();
+        if (maxHeight <= 0 || !world.isChunkLoaded(x >> 4, z >> 4)) return false;
+        if (!next.clone().subtract(0, 0.1, 0).getBlock().isPassable()) return false;
+        // A drop of N blocks lands on a floor N + 1 below the original feet.
+        int minY = Math.max(targetLoc.getBlockY() - 2, next.getBlockY() - maxHeight - 1);
+        minY = Math.max(minY, world.getMinHeight());
         for (int y = next.getBlockY() - 1; y >= minY; y--) {
-            Location sample = new Location(next.getWorld(), next.getX(), y, next.getZ());
-            if (!sample.getWorld().isChunkLoaded(sample.getBlockX() >> 4, sample.getBlockZ() >> 4)) return false;
-            Block block = sample.getBlock();
-            if (!block.isPassable()) {
-                return !block.isLiquid() && isSafeBlock(block);
-            }
+            Block block = world.getBlockAt(x, y, z);
+            if (!SafeLocations.safeBlock(block)) return false;
+            if (!block.isPassable()) return true;
         }
         return false;
-    }
-
-    private boolean isSafeBlock(Block block) {
-        return switch (block.getType()) {
-            case LAVA, FIRE, SOUL_FIRE, MAGMA_BLOCK, CAMPFIRE, SOUL_CAMPFIRE,
-                    CACTUS, SWEET_BERRY_BUSH, POWDER_SNOW, WITHER_ROSE,
-                    NETHER_PORTAL, END_PORTAL -> false;
-            default -> true;
-        };
     }
 
     private boolean clear(Location feet) {
@@ -211,8 +201,9 @@ final class WallClimber {
             for (double z : new double[]{-0.3, 0.3}) {
                 for (double y : new double[]{0, 0.9, 1.8}) {
                     Location sample = feet.clone().add(x, y, z);
-                    if (!sample.getWorld().isChunkLoaded(sample.getBlockX() >> 4, sample.getBlockZ() >> 4)
-                            || !sample.getBlock().isPassable() || sample.getBlock().isLiquid()) return false;
+                    if (!sample.getWorld().isChunkLoaded(sample.getBlockX() >> 4, sample.getBlockZ() >> 4)) return false;
+                    Block block = sample.getBlock();
+                    if (!block.isPassable() || !SafeLocations.safeBlock(block)) return false;
                 }
             }
         }
