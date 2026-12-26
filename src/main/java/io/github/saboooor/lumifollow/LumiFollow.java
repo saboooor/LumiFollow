@@ -110,7 +110,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
         return Collections.unmodifiableMap(new IdentityHashMap<>(controllers));
     }
     private void stopTarget(Player player) {
-        for (FollowController controller : controllers.values()) {
+        for (FollowController controller : List.copyOf(controllers.values())) {
             if (controller.follows(player)) controller.stop();
         }
     }
@@ -123,19 +123,20 @@ public final class LumiFollow implements Listener, AutoCloseable {
     @EventHandler public void onWorldChange(PlayerChangedWorldEvent event) { afterTeleport(event.getPlayer()); }
     private void afterTeleport(Player player) {
         // One deferred recovery for teleport + world-change events in the same tick.
-        if (closed || controllers.values().stream().noneMatch(controller -> controller.follows(player))
-                || !pendingTeleports.add(player.getUniqueId())) return;
+        if (closed || pendingTeleports.contains(player.getUniqueId())) return;
+        List<Runnable> recoveries = controllers.values().stream()
+                .filter(controller -> controller.follows(player) && controller.options().followTeleports() && !controller.isLeading())
+                .map(controller -> controller.deferredRecovery(player)).toList();
+        if (recoveries.isEmpty()) return;
+        pendingTeleports.add(player.getUniqueId());
         plugin.getServer().getScheduler().runTask(plugin, () -> {
             pendingTeleports.remove(player.getUniqueId());
-            if (closed) return;
-            for (FollowController controller : controllers.values()) {
-                if (controller.follows(player) && controller.options().followTeleports()) controller.teleportCloser(player);
-            }
+            if (!closed) recoveries.forEach(Runnable::run);
         });
     }
     @EventHandler(ignoreCancelled = true)
     public void onChunkUnload(ChunkUnloadEvent event) {
-        for (FollowController controller : controllers.values()) {
+        for (FollowController controller : List.copyOf(controllers.values())) {
             controller.onChunkUnload(event);
         }
     }
@@ -145,7 +146,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        controllers.values().forEach(FollowController::close);
+        List.copyOf(controllers.values()).forEach(FollowController::close);
         controllers.clear();
         dialogs.clear();
         pendingTeleports.clear();
