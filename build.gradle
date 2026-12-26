@@ -70,17 +70,18 @@ dependencies {
     testImplementation 'commons-lang:commons-lang:2.6'
 }
 tasks.named('processResources') {
-    inputs.property('version', project.version)
-    filesMatching('plugin.yml') { expand(version: project.version) }
+    def pluginVersion = project.version.toString()
+    inputs.property('version', pluginVersion)
+    filesMatching('plugin.yml') { expand(version: pluginVersion) }
 }
 tasks.named('jar') { archiveFileName = 'LumiFollow.jar' }
 
 // Check the independently deployable plugin, including its descriptor.
 tasks.register('verifyPluginJar') {
-    dependsOn tasks.named('jar')
-    inputs.file(tasks.named('jar').flatMap { it.archiveFile })
+    def pluginJar = tasks.named('jar').flatMap { it.archiveFile }
+    inputs.file(pluginJar)
     doLast {
-        new java.util.zip.ZipFile(tasks.named('jar').get().archiveFile.get().asFile).withCloseable { zip ->
+        new java.util.zip.ZipFile(pluginJar.get().asFile).withCloseable { zip ->
             ['plugin.yml', 'io/github/saboooor/lumifollow/LumiFollow.class',
              'io/github/saboooor/lumifollow/quests/LumiFollowPlugin.class'].each { entry ->
                 if (zip.getEntry(entry) == null) throw new GradleException("Missing plugin entry: ${entry}")
