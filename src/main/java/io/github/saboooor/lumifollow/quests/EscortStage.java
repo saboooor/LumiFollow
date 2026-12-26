@@ -44,17 +44,31 @@ public final class EscortStage extends AbstractStage {
     int activeSessionCount() { return sessions.size(); }
     /** Re-resolves the profile; returns false (keeping the stage idle) when it is missing or invalid. */
     boolean reloadProfile() {
+        EscortProfile next = null;
         try {
-            this.profile = plugin.profile(profileName);
-            return true;
+            next = plugin.profile(profileName);
         } catch (IllegalArgumentException ex) {
-            this.profile = null;
             if (plugin.getLogger() != null) {
                 plugin.getLogger().warning(ex.getMessage() + " — escort stages using it will wait until it is"
                         + " configured and '/lumifollow reload' is run.");
             }
-            return false;
         }
+        if (!Objects.equals(profile, next)) {
+            for (Session session : List.copyOf(sessions.values())) {
+                session.notified = false;
+                if (session.npc == null) continue;
+                if (next == null || profile == null || profile.npcId() != next.npcId()
+                        || profile.cloneNpc() != next.cloneNpc()) {
+                    // Release with the previous profile's end policy before changing assignments.
+                    release(session);
+                } else if (!profile.options().equals(next.options()) && plugin.leases.owner(session.npc) == session) {
+                    // Controllers keep their original options. Keep the lease, clone and origin.
+                    plugin.following.release(session.npc);
+                }
+            }
+            profile = next;
+        }
+        return profile != null;
     }
     @Override public void load() { super.load(); plugin.stages.add(this); }
     @Override public void unload() { stopAll(); plugin.stages.remove(this); super.unload(); }
