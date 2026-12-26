@@ -238,6 +238,57 @@ class FollowControllerTest {
         verify(npc, never()).destroy();
         assertThrows(IllegalStateException.class, () -> service.controller(npc, FollowOptions.defaults()));
     }
+    @Test void automaticRecoveryNeverTeleportsSharedVehiclesOrPassengers() {
+        controller.follow(target);
+        var boat = mock(org.bukkit.entity.Entity.class);
+        when(body.getVehicle()).thenReturn(boat);
+        when(target.getVehicle()).thenReturn(boat);
+        try (var safe = mockStatic(SafeLocations.class)) {
+            assertFalse(controller.teleportCloser(target));
+            when(body.getVehicle()).thenReturn(null);
+            when(body.getPassengers()).thenReturn(java.util.List.of(target));
+            assertFalse(controller.teleportCloser(target));
+            safe.verifyNoInteractions();
+        }
+        verify(body, never()).leaveVehicle();
+        verify(npc, never()).teleport(any(), any());
+    }
+
+    @Test void recoveryRequiresSuccessfulDismountFromAnOldVehicle() {
+        controller.follow(target);
+        var boat = mock(org.bukkit.entity.Entity.class);
+        when(body.getVehicle()).thenReturn(boat);
+        when(body.leaveVehicle()).thenReturn(false, true);
+        Location landing = new Location(world, 6, 64, 0);
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(target.getLocation(), 4, 8)).thenReturn(landing);
+            assertFalse(controller.teleportCloser(target));
+            verify(npc, never()).teleport(any(), any());
+            controller.teleportCloser(target);
+            var order = inOrder(body, npc);
+            order.verify(body, times(2)).leaveVehicle();
+            order.verify(npc).teleport(eq(landing), any());
+        }
+    }
+
+    @Test void switchingBoatsLeavesTheOldOneBeforeBoardingTheNewOne() {
+        controller = new FollowController(plugin, npc, FollowOptions.defaults().withVehicles(true));
+        controller.follow(target);
+        var oldBoat = mock(org.bukkit.entity.Entity.class);
+        var newBoat = mock(org.bukkit.entity.Entity.class);
+        when(body.isInsideVehicle()).thenReturn(true);
+        when(body.getVehicle()).thenReturn(oldBoat);
+        when(body.leaveVehicle()).thenReturn(true);
+        when(newBoat.isValid()).thenReturn(true);
+        when(newBoat.addPassenger(body)).thenReturn(true);
+        when(target.getVehicle()).thenReturn(newBoat);
+        when(target.getLocation()).thenReturn(new Location(world, 3, 64, 0));
+        controller.tick();
+        var order = inOrder(body, newBoat);
+        order.verify(body).leaveVehicle();
+        order.verify(newBoat).addPassenger(body);
+    }
+
     @Test void mountsTargetVehicleWhenEnabledAndDismountsWhenTargetExits() {
         controller = new FollowController(plugin, npc, FollowOptions.defaults().withVehicles(true));
         controller.follow(target);
