@@ -173,7 +173,10 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
             if (getConfig() != null && getConfig().isConfigurationSection("dialogs." + name)) {
                 return NpcDialog.read(getConfig().getConfigurationSection("dialogs." + name));
             }
-        } catch (RuntimeException ignored) {}
+        } catch (IllegalArgumentException ex) {
+            if (getLogger() != null) getLogger().warning("Invalid dialog '" + name + "': " + ex.getMessage());
+            return null;
+        }
         try {
             return NpcDialog.preset(name);
         } catch (IllegalArgumentException ignored) {
@@ -216,30 +219,31 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         return true;
     }
     private NpcDialog findStandaloneDialog(NPC npc) {
-        String cartelRole = npc.data() != null ? npc.data().get(DEFAULT_ROLE_KEY, "") : "";
-        try {
-            if (getConfig() != null) {
-                ConfigurationSection dialogs = getConfig().getConfigurationSection("dialogs");
-                if (dialogs != null) {
-                    for (String key : dialogs.getKeys(false)) {
-                        ConfigurationSection sub = dialogs.getConfigurationSection(key);
-                        if (sub == null) continue;
-                        int targetNpcId = sub.getInt("npc-id", -1);
-                        String roleKey = sub.getString("role-key", DEFAULT_ROLE_KEY);
-                        String targetRole = sub.getString("npc-role", "").trim();
-                        String actualRole = npc.data() != null ? npc.data().get(roleKey, "") : "";
-                        if ((targetNpcId >= 0 && npc.getId() == targetNpcId)
-                                || (!targetRole.isEmpty() && targetRole.equals(actualRole))) {
-                            return NpcDialog.read(sub);
-                        }
-                    }
+        String name = metadata(npc, "lumifollow-dialog").trim();
+        if (!name.isEmpty()) return configuredDialog(name);
+
+        ConfigurationSection dialogs = getConfig().getConfigurationSection("dialogs");
+        if (dialogs != null) {
+            String npcKey = "npc-" + npc.getId();
+            if (dialogs.isConfigurationSection(npcKey)) return configuredDialog(npcKey);
+            for (String key : dialogs.getKeys(false)) {
+                ConfigurationSection sub = dialogs.getConfigurationSection(key);
+                if (sub == null) continue;
+                int targetNpcId = sub.getInt("npc-id", -1);
+                String roleKey = sub.getString("role-key", DEFAULT_ROLE_KEY);
+                String targetRole = sub.getString("npc-role", "").trim();
+                if ((targetNpcId >= 0 && npc.getId() == targetNpcId)
+                        || (!targetRole.isEmpty() && targetRole.equals(metadata(npc, roleKey)))) {
+                    return configuredDialog(key);
                 }
             }
-        } catch (RuntimeException ignored) {}
-        if ("buyer".equals(cartelRole)) {
-            return NpcDialog.cartelBuyer();
         }
-        return null;
+        return "buyer".equals(metadata(npc, DEFAULT_ROLE_KEY)) ? NpcDialog.cartelBuyer() : null;
+    }
+    private static String metadata(NPC npc, String key) {
+        var data = npc.data();
+        Object value = data == null ? null : data.get(key);
+        return value instanceof String text ? text : "";
     }
     boolean openActiveDialog(Player player) {
         if (player == null) return false;

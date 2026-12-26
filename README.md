@@ -121,6 +121,32 @@ LumiFollow opens Paper multi-action dialogs when a player clicks on an NPC. Dial
 
 Built-in presets include `cartel-enforcer` and `cartel-buyer`, which provide the cartel NPC dialogs previously hosted in LumiDrugs. Placeholders such as `{player}`, `{npc}`, `{npc_id}`, and any per-quester BeautyQuests stage data key (such as `{drug}`, `{amount}`, `{delivered}`, `{remaining}`) are resolved automatically when the dialog opens.
 
+### Choosing a standalone dialog
+
+For a specific Citizens NPC, use its numeric ID in the dialog key. To share a
+dialog across NPCs, set their Citizens metadata to the same dialog name.
+
+```yaml
+dialogs:
+  npc-42:
+    title: "Welcome, {player}"
+    body: "{npc} can show you around."
+    actions:
+      - label: "View quests"
+        command: "/quests"
+  town-guide:
+    title: "Town guide"
+    actions:
+      - label: "View rules"
+        command: "/rules"
+```
+
+For example, a plugin can call `npc.data().setPersistent("lumifollow-dialog", "town-guide")`.
+The metadata name takes priority over `npc-42`, then LumiFollow checks existing
+`npc-id` and `npc-role` rules in configuration order. An unknown explicit name
+or a denied permission stops the lookup. Clear the metadata to use ID or role
+matching again. Active quest dialogs still take priority over standalone ones.
+
 ## Movement behavior
 
 Citizens handles ordinary navigation. Following stops within 2.5 blocks, uses a range of
