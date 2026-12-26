@@ -216,6 +216,58 @@ class FollowControllerTest {
         verify(body).setVelocity(new org.bukkit.util.Vector());
         verify(navigator, times(2)).setTarget(target, false);
     }
+    @Test void delayedCrossWorldRecoveryResumesOnceWithoutComparingDifferentWorlds() {
+        var options = FollowOptions.defaults().withDoors(false).withClimbing(false, 6, 100);
+        controller = new FollowController(plugin, npc, options);
+        controller.follow(target);
+        controller.tick(); // Record the NPC's location in the original world.
+        World other = mock(World.class);
+        Location goal = new Location(other, 10, 64, 0), landing = new Location(other, 5, 64, 0);
+        when(target.getWorld()).thenReturn(other);
+        when(target.getLocation()).thenReturn(goal);
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(goal, 4, 8)).thenReturn(landing);
+            controller.tick();
+            assertFalse(controller.teleportCloser(target));
+            for (int i = 0; i < 4; i++) controller.tick();
+            verify(npc).teleport(eq(landing), any());
+            verify(body, never()).setFallDistance(0);
+            when(body.getWorld()).thenReturn(other);
+            when(body.getLocation()).thenReturn(landing);
+            controller.tick();
+            controller.tick();
+            verify(body).setFallDistance(0);
+            verify(navigator, times(2)).setTarget(target, false);
+            assertTrue(controller.isFollowing());
+        }
+    }
+
+    @Test void cancelledCrossWorldRecoveryTimesOutAndCanRetry() {
+        controller.follow(target);
+        World other = mock(World.class);
+        Location goal = new Location(other, 10, 64, 0), landing = new Location(other, 5, 64, 0);
+        when(target.getWorld()).thenReturn(other);
+        when(target.getLocation()).thenReturn(goal);
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(goal, 4, 8)).thenReturn(landing);
+            for (int i = 0; i < 21; i++) controller.tick();
+            verify(npc, times(2)).teleport(eq(landing), any());
+            verify(body, never()).setFallDistance(0);
+            verify(navigator).setTarget(target, false);
+        }
+    }
+
+    @Test void externalWorldChangeClearsPreviousMovementSample() {
+        controller.follow(target);
+        controller.tick();
+        World other = mock(World.class);
+        when(body.getWorld()).thenReturn(other);
+        when(body.getLocation()).thenReturn(new Location(other, 1, 63, 0));
+        when(target.getWorld()).thenReturn(other);
+        when(target.getLocation()).thenReturn(new Location(other, 10, 63, 0));
+        assertDoesNotThrow(controller::tick);
+    }
+
     @Test void cancelledNpcTeleportReportsFailure() {
         Location landing = new Location(world, 6, 64, 0);
         // A cancelled NPC teleport leaves its location unchanged.

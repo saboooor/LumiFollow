@@ -4,7 +4,6 @@ import net.citizensnpcs.api.ai.Navigator;
 import net.citizensnpcs.api.astar.pathfinder.DoorExaminer;
 import net.citizensnpcs.api.npc.NPC;
 import org.bukkit.Location;
-import org.bukkit.Sound;
 import org.bukkit.entity.Entity;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
@@ -28,6 +27,8 @@ public final class FollowController implements AutoCloseable {
     private boolean waiting;
     private boolean closed, climbing;
     private int retryTicks, stuckTicks, recoveryTicks;
+    private record PendingRecovery(Location from, Location landing) {}
+    private PendingRecovery pendingRecovery;
     private Location lastLocation, previousTargetLocation;
 
     FollowController(Plugin plugin, NPC npc, FollowOptions options) {
@@ -113,6 +114,17 @@ public final class FollowController implements AutoCloseable {
             climber.tickOpenedDoors(entity(), target, options.closeDoorsDelayTicks());
         }
         Location here = entity().getLocation(), goal = target.getLocation();
+        if (pendingRecovery != null) {
+            PendingRecovery pending = pendingRecovery;
+            if (atLanding(here, pending.landing())) {
+                pendingRecovery = null;
+                resetAfterTeleport();
+                finishRecovery(pending.from(), here);
+                return;
+            }
+            if (recoveryTicks == 0) pendingRecovery = null;
+        }
+        if (lastLocation != null && !here.getWorld().equals(lastLocation.getWorld())) resetMotion();
         if (!here.getWorld().equals(goal.getWorld())) {
             if (!options.crossWorld()) { stop(); return; }
             if (options.teleportRecovery()) recover();
@@ -189,22 +201,34 @@ public final class FollowController implements AutoCloseable {
         recoveryTicks = 20;
         return teleportCloser(target);
     }
-    /** Explicit recovery obeys teleport and world policies. Returns false when no safe landing exists. */
+    /** Returns true for immediate recovery. Deferred Citizens world changes are confirmed on a later follow tick. */
     public boolean teleportCloser(Player player) {
-        if (isLeading() || closed || !valid() || player == null || !player.isOnline() || !options.teleportRecovery()) return false;
+        if (pendingRecovery != null || isLeading() || closed || !valid() || player == null
+                || !player.isOnline() || player.isDead() || !options.teleportRecovery()) return false;
         if (!options.crossWorld() && !entity().getWorld().equals(player.getWorld())) return false;
         Location origin = player.getLocation();
         Location safe = SafeLocations.findNear(origin, 4, 8);
         if (safe == null) safe = SafeLocations.findNear(origin, 2, 5);
         if (safe == null) return false;
         Location old = entity().getLocation();
-        if (!teleport(safe)) return false;
+        if (!teleport(safe)) {
+            // Citizens may defer cross-world movement. Confirm arrival on a later tick
+            // and let the normal recovery cooldown bound retries after cancellation.
+            if (!closed && target == player && !old.getWorld().equals(safe.getWorld())) {
+                pendingRecovery = new PendingRecovery(old, safe);
+                recoveryTicks = 20;
+            }
+            return false;
+        }
+        finishRecovery(old, safe);
+        return true;
+    }
+    private void finishRecovery(Location old, Location safe) {
         if (options.teleportSound()) {
             old.getWorld().playSound(old, "minecraft:entity.enderman.teleport", 1F, 1F);
             safe.getWorld().playSound(safe, "minecraft:entity.enderman.teleport", 1F, 1F);
         }
-        if (target != null) npc.getNavigator().setTarget(target, false);
-        return true;
+        if (target != null && target.getWorld().equals(safe.getWorld())) npc.getNavigator().setTarget(target, false);
     }
     /** Explicit caller-supplied destination; caller is responsible for its safety. */
     public boolean teleport(Location location) {
@@ -212,19 +236,25 @@ public final class FollowController implements AutoCloseable {
         if (!options.crossWorld() && !entity().getWorld().equals(location.getWorld())) return false;
         npc.getNavigator().cancelNavigation();
         npc.teleport(location, TeleportCause.PLUGIN);
-        if (!valid() || !entity().getWorld().equals(location.getWorld())
-                || entity().getLocation().distanceSquared(location) > 0.01) return false;
+        if (closed || !valid() || !atLanding(entity().getLocation(), location)) return false;
+        pendingRecovery = null;
+        resetAfterTeleport();
+        return true;
+    }
+    private static boolean atLanding(Location here, Location landing) {
+        return here.getWorld().equals(landing.getWorld()) && here.distanceSquared(landing) <= 0.01;
+    }
+    private void resetAfterTeleport() {
         entity().setVelocity(new Vector());
         entity().setFallDistance(0);
         resetMotion();
-        return true;
     }
     void onChunkUnload(ChunkUnloadEvent event) {
         if (!isFollowing() || !valid()) return;
         Location location = entity().getLocation();
         if (location.getWorld().equals(event.getWorld()) && (location.getBlockX() >> 4) == event.getChunk().getX()
                 && (location.getBlockZ() >> 4) == event.getChunk().getZ()) {
-            if (!teleportCloser(target)) stop();
+            if (!teleportCloser(target) && pendingRecovery == null) stop();
         }
     }
     private void resetMotion() {
@@ -233,6 +263,8 @@ public final class FollowController implements AutoCloseable {
     }
     public void stop() {
         if (task != null) task.cancel();
+        pendingRecovery = null;
+        recoveryTicks = 0;
         task = null; target = null; previousTargetLocation = null; destination = null; waiting = false;
         if (options.openDoors() && options.closeDoorsDelayTicks() > 0) {
             climber.closeAllOpenedDoors(valid() ? entity() : null);
