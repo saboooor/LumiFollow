@@ -107,7 +107,9 @@ Player commands (no admin permission required):
 - `/lumifollow close`: close the current NPC dialog.
 
 Admin commands (requires permission `lumifollow.admin`, default `op`):
-- `/lumifollow status` (or `/lf status`): inspect active escort stages, follow options, and leased NPCs.
+- `/lumifollow status` (or `/lf status`) lists active sessions and leased NPCs by ID.
+  Each NPC shows whether it is following, leading, waiting, stopped, or unavailable.
+  For active targets it shows the distance in blocks, an offline indicator, or a world mismatch.
 - `/lumifollow reload`: reload `config.yml` and refresh active escort stage profiles.
 - `/lumifollow release <npc-id|all>`: release stuck NPC leases and stop active following.
 

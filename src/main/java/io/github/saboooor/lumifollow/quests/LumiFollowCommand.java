@@ -9,6 +9,7 @@ import org.bukkit.command.TabCompleter;
 import org.bukkit.entity.Player;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -74,13 +75,25 @@ public final class LumiFollowCommand implements CommandExecutor, TabCompleter {
         sender.sendMessage("§7Follow stage options loaded: §f" + plugin.followOptions.size()
                 + " §7(active sessions: §f" + activeOptionSessions + "§7)");
         sender.sendMessage("§7Active NPC leases: §f" + leased.size());
-        for (NPC npc : leased.keySet()) {
-            FollowController controller = controllers.get(npc);
-            Player target = controller != null ? controller.target() : null;
-            String targetName = target != null ? target.getName() : "none";
-            sender.sendMessage(" §8- §eNPC #" + npc.getId() + " (" + npc.getName() + ") §7-> following: §f" + targetName);
+        for (NPC npc : leased.keySet().stream().sorted(Comparator.comparingInt(NPC::getId)).toList()) {
+            sender.sendMessage(" §8- §eNPC #" + npc.getId() + " (" + npc.getName() + ") §7"
+                    + describeMovement(npc, controllers.get(npc)));
         }
         return true;
+    }
+
+    private static String describeMovement(NPC npc, FollowController controller) {
+        var entity = npc.isSpawned() ? npc.getEntity() : null;
+        if (entity == null || !entity.isValid()) return "unavailable";
+        Player target = controller != null ? controller.target() : null;
+        if (target == null) return "stopped";
+        String mode = controller.isWaiting() ? "waiting for" : controller.isLeading() ? "leading" : "following";
+        String movement = mode + " §f" + target.getName();
+        if (!target.isOnline()) return movement + " §7(offline)";
+        var here = entity.getLocation();
+        var there = target.getLocation();
+        if (!here.getWorld().equals(there.getWorld())) return movement + " §7(different worlds)";
+        return movement + String.format(Locale.ROOT, " §7(%.1f blocks)", here.distance(there));
     }
 
     private boolean handleRelease(CommandSender sender, String[] args) {
