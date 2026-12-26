@@ -42,23 +42,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         super(stageClass);
         this.plugin = plugin;
     }
-    boolean isEnabled() { return enabled; }
-    String npcData() { return npcData; }
     FollowOptions options() { return options; }
-    NpcDialog dialog() { return dialog; }
     int activeSessionCount() { return sessions.size(); }
-    List<String> describeState() {
-        return List.of(
-                "§7Enabled: " + (enabled ? "§aYes" : "§cNo"),
-                "§7NPC data key: §f" + npcData,
-                "§7Soliciting: §f" + soliciting,
-                "§7Dialog: §f" + (dialog != null ? dialog.title() : "none"),
-                "§7Open doors: §f" + options.openDoors()
-                        + (options.closeDoorsDelayTicks() > 0 ? " (" + options.closeDoorsDelayTicks() + "t close)" : ""),
-                "§7Climbing: §f" + options.climbing() + " (max " + options.maxClimbHeight() + ")",
-                "§7Mount vehicles: §f" + options.mountVehicles()
-        );
-    }
     @Override public FollowStageOption<T> clone() {
         var copy = new FollowStageOption<T>(getStageClass(), plugin);
         copy.enabled = enabled;
@@ -176,13 +161,16 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         super.stageUnload(controller);
     }
     @Override public void stageStart(Quester quester, StageController controller) {
-        if (enabled && plugin.isEnabled()) sessions.computeIfAbsent(quester, ignored -> new Session());
+        if (!enabled || !plugin.isEnabled()) return;
+        if (sessions.isEmpty()) plugin.activeFollowOptions.add(this);
+        sessions.computeIfAbsent(quester, ignored -> new Session());
     }
     @Override public void stageJoin(Player player, Quester quester, StageController controller) {
         if (controller.hasStarted(quester)) stageStart(quester, controller);
     }
     @Override public void stageEnd(Quester quester, StageController controller) {
         Session session = sessions.remove(quester);
+        if (sessions.isEmpty()) plugin.activeFollowOptions.remove(this);
         if (session != null) release(session);
     }
     @Override public void stageLeave(Player player, Quester quester, StageController controller) { stageEnd(quester, controller); }
@@ -199,8 +187,10 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         session.published = null;
     }
     void stopAll() {
-        for (Session session : sessions.values()) release(session);
+        plugin.activeFollowOptions.remove(this);
+        List<Session> stopped = List.copyOf(sessions.values());
         sessions.clear();
+        stopped.forEach(this::release);
     }
     void tick() {
         StageController controller = getStageController().orElse(null);

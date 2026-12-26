@@ -38,7 +38,7 @@ class FollowStageOptionTest {
         types = new StageTypeRegistry();
         when(api.getStages()).thenReturn(types);
         plugin = mock(LumiFollowPlugin.class);
-        for (String name : List.of("followOptions", "stages")) {
+        for (String name : List.of("followOptions", "activeFollowOptions", "stages")) {
             var field = LumiFollowPlugin.class.getDeclaredField(name);
             field.setAccessible(true); field.set(plugin, new HashSet<>());
         }
@@ -106,6 +106,32 @@ class FollowStageOptionTest {
         assertEquals("solicitation", saved.getString("status-data"));
     }
 
+    @Test void onlyOptionsWithActiveQuestersReceiveDialogDispatch() {
+        var yaml = new YamlConfiguration();
+        yaml.set("dialog", "cartel-enforcer");
+        option.load(yaml);
+        when(plugin.openActiveDialog(player)).thenCallRealMethod();
+        assertTrue(plugin.followOptions.contains(option));
+        assertFalse(plugin.openActiveDialog(player));
+        verify(plugin, never()).configuredDialog(anyString());
+
+        var other = mock(PlayerQuester.class);
+        option.stageStart(quester, controller);
+        option.stageStart(other, controller);
+        option.stageEnd(quester, controller);
+        assertEquals(Set.of(option), plugin.activeFollowOptions);
+        assertFalse(plugin.openActiveDialog(player));
+        verify(plugin).configuredDialog("cartel-enforcer");
+
+        option.stageEnd(other, controller);
+        assertTrue(plugin.activeFollowOptions.isEmpty());
+        assertTrue(plugin.followOptions.contains(option));
+        option.stageJoin(player, quester, controller);
+        assertTrue(plugin.activeFollowOptions.contains(option));
+        option.stageUnload(controller);
+        assertTrue(plugin.activeFollowOptions.isEmpty());
+    }
+
     @Test void absentOptionDoesNotFollowAnyNpc() {
         assertFalse(option.shouldSave());
         option.stageStart(quester, controller);
@@ -146,9 +172,11 @@ class FollowStageOptionTest {
             citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
             option.stageStart(quester, controller);
             option.tick();
+            assertTrue(plugin.activeFollowOptions.contains(option));
             when(plugin.isEnabled()).thenReturn(false);
             option.tick();
             verify(plugin.following).release(npc);
+            assertTrue(plugin.activeFollowOptions.isEmpty());
             clearInvocations(plugin.following);
             option.stageUpdated(quester, controller);
             option.stageStart(quester, controller);
