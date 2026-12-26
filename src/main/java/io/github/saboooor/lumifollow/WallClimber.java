@@ -12,7 +12,6 @@ import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.util.Vector;
 
-import java.util.HashSet;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -20,11 +19,16 @@ import java.util.Set;
 
 /** A bounded velocity assist; Citizens remains responsible for ordinary navigation. */
 final class WallClimber {
-    private final boolean openDoors;
+    private static final double[] DISTANCES = {0.0, 0.6, 1.2, 1.8, 2.4};
+    private static final double[] OFFSETS = {0.0, -0.4, 0.4};
+    private static final int[] HEIGHTS = {0, 1, -1};
+    private final boolean openDoors, trackDoors;
     private final Map<Block, Integer> openedDoors = new LinkedHashMap<>();
 
-    WallClimber() { this(true); }
-    WallClimber(boolean openDoors) { this.openDoors = openDoors; }
+    WallClimber(FollowOptions options) {
+        openDoors = options.openDoors();
+        trackDoors = options.closeDoorsDelayTicks() > 0;
+    }
 
     private Location landing;
     private int ticks;
@@ -100,7 +104,7 @@ final class WallClimber {
             Block wallBlock = wall.getBlock();
             if (openDoors && (isOpenable(wallBlock) || isOpenable(wallBlock.getRelative(BlockFace.UP)))) {
                 Block doorBlock = isOpenable(wallBlock) ? wallBlock : wallBlock.getRelative(BlockFace.UP);
-                if (openDoor(doorBlock, entity)) openedDoors.putIfAbsent(doorBlock, 0);
+                openAndTrack(doorBlock, entity);
                 return false;
             }
             if (wallBlock.isPassable() || wallBlock.isLiquid()) return false;
@@ -163,9 +167,6 @@ final class WallClimber {
         step.normalize().multiply(speed);
         Location next = here.clone().add(step);
         Location floor = next.clone().subtract(0, 0.1, 0);
-        if (openDoors && !clear(next)) {
-            openDoorsInWay(entity, target);
-        }
         if (clear(next)) {
             Vector vel = entity.getVelocity();
             double vy = vel != null ? vel.getY() : 0.0;
@@ -215,25 +216,42 @@ final class WallClimber {
         if (!here.getWorld().equals(target.getWorld())) return false;
         Vector toTarget = target.getLocation().toVector().subtract(here.toVector()).setY(0);
         if (toTarget.lengthSquared() < 0.01) return false;
-        Vector dir = toTarget.clone().normalize();
-        Vector perp = new Vector(-dir.getZ(), 0, dir.getX());
-
-        Set<Block> checked = new HashSet<>();
+        Vector dir = toTarget.normalize();
+        var world = here.getWorld();
+        // Multiple samples often hit the same column. Deduplicate before asking Bukkit for blocks.
+        long[] columns = new long[DISTANCES.length * OFFSETS.length];
+        int count = 0;
         boolean openedAny = false;
-        for (double dist : new double[]{0.0, 0.6, 1.2, 1.8, 2.4}) {
-            for (double lateral : new double[]{0.0, -0.4, 0.4}) {
-                Location sample = here.clone().add(dir.clone().multiply(dist)).add(perp.clone().multiply(lateral));
-                if (!sample.getWorld().isChunkLoaded(sample.getBlockX() >> 4, sample.getBlockZ() >> 4)) continue;
-                for (int dy : new int[]{0, 1, -1}) {
-                    Block block = sample.getWorld().getBlockAt(sample.getBlockX(), sample.getBlockY() + dy, sample.getBlockZ());
-                    if (checked.add(block) && isOpenable(block) && openDoor(block, entity)) {
-                        openedDoors.putIfAbsent(block, 0);
-                        openedAny = true;
-                    }
+        for (double dist : DISTANCES) {
+            double centerX = here.getX() + dir.getX() * dist;
+            double centerZ = here.getZ() + dir.getZ() * dist;
+            for (double offset : OFFSETS) {
+                int x = Location.locToBlock(centerX - dir.getZ() * offset);
+                int z = Location.locToBlock(centerZ + dir.getX() * offset);
+                long column = ((long) x << 32) | (z & 0xffffffffL);
+                if (contains(columns, count, column)) continue;
+                columns[count++] = column;
+                if (!world.isChunkLoaded(x >> 4, z >> 4)) continue;
+                for (int dy : HEIGHTS) {
+                    Block block = world.getBlockAt(x, here.getBlockY() + dy, z);
+                    if (openAndTrack(block, entity)) openedAny = true;
                 }
             }
         }
         return openedAny;
+    }
+
+    private static boolean contains(long[] columns, int count, long column) {
+        for (int i = 0; i < count; i++) {
+            if (columns[i] == column) return true;
+        }
+        return false;
+    }
+
+    private boolean openAndTrack(Block block, LivingEntity entity) {
+        if (!openDoor(block, entity)) return false;
+        if (trackDoors) openedDoors.putIfAbsent(block, 0);
+        return true;
     }
 
     void tickOpenedDoors(LivingEntity entity, Player target, int closeDelayTicks) {

@@ -41,7 +41,7 @@ public final class FollowController implements AutoCloseable {
         this.npc = npc;
         this.recoveryAction = (ignoredNpc, ignoredNavigator) -> !isLeading() && options.teleportRecovery() && recover();
         this.options = options;
-        this.climber = new WallClimber(options.openDoors());
+        this.climber = new WallClimber(options);
     }
     public FollowOptions options() { return options; }
     public Player target() { return target; }
