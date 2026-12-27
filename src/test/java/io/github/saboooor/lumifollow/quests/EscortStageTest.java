@@ -18,6 +18,7 @@ class EscortStageTest {
     PlayerQuester quester;
     Player player;
     NPC npc;
+    NPC destinationNpc;
     EscortProfile profile;
     NpcLeases leases;
     @BeforeEach void setup() throws Exception {
@@ -26,6 +27,9 @@ class EscortStageTest {
         stages.setAccessible(true); stages.set(plugin, new HashSet<>());
         var field = LumiFollowPlugin.class.getDeclaredField("leases");
         field.setAccessible(true); leases = new NpcLeases(); field.set(plugin, leases);
+        var homesField = LumiFollowPlugin.class.getDeclaredField("citizensHomes");
+        homesField.setAccessible(true); homesField.set(plugin, new HashMap<>());
+        when(plugin.citizensHome(any())).thenCallRealMethod();
         plugin.following = mock(LumiFollow.class);
         controller = mock(StageController.class, RETURNS_DEEP_STUBS);
         when(controller.getStageType().getOptionsRegistry().getCreators()).thenReturn(List.of());
@@ -42,9 +46,10 @@ class EscortStageTest {
         when(playerLocation.getY()).thenReturn(64d);
         when(playerLocation.getZ()).thenReturn(0d);
         when(player.getLocation()).thenReturn(playerLocation);
-        profile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults());
+        profile = new EscortProfile(7, 12, 4, FollowOptions.defaults());
         when(plugin.profile("route")).thenReturn(profile);
         npc = mock(NPC.class);
+        when(npc.getId()).thenReturn(7);
         when(npc.isSpawned()).thenReturn(true);
         Player npcEntity = mock(Player.class);
         Location npcLocation = mock(Location.class);
@@ -54,10 +59,20 @@ class EscortStageTest {
         when(npcLocation.getZ()).thenReturn(0d);
         when(npc.getEntity()).thenReturn(npcEntity);
         when(npcEntity.getLocation()).thenReturn(npcLocation);
+
+        destinationNpc = mock(NPC.class);
+        when(destinationNpc.getId()).thenReturn(12);
+        when(destinationNpc.getName()).thenReturn("Contact");
+        when(destinationNpc.isSpawned()).thenReturn(true);
+        Player destEntity = mock(Player.class);
+        Location destLocation = new Location(world, 10, 64, 0);
+        when(destinationNpc.getEntity()).thenReturn(destEntity);
+        when(destEntity.getLocation()).thenReturn(destLocation);
     }
     @Test void followsOnlyDuringStageAndCancellationReleasesNpc() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
             var stage = new EscortStage(controller, plugin, "route");
@@ -71,11 +86,12 @@ class EscortStageTest {
             assertTrue(leases.acquire(npc, new Object()));
         }
     }
-    @Test void completesOnlyWhenPlayerAndNpcArriveAndReleasesBeforeAdvancing() {
+    @Test void completesOnlyWhenPlayerAndNpcArriveAtDestinationNpcAndReleasesBeforeAdvancing() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
-        Location npcLocation = npcEntityLocation();
-        when(player.getLocation()).thenReturn(npcLocation);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        Location destLocation = destinationNpc.getEntity().getLocation();
+        when(player.getLocation()).thenReturn(destLocation);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
             var stage = new EscortStage(controller, plugin, "route");
@@ -89,13 +105,59 @@ class EscortStageTest {
         }
     }
 
-    private Location npcEntityLocation() {
-        return npc.getEntity().getLocation();
+    @Test void leadPlayerNavigatesTowardDestinationNpcLocation() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        var leadProfile = new EscortProfile(7, 12, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, false, false, -1, true, 10, 7, null);
+        when(plugin.profile("route")).thenReturn(leadProfile);
+        var leader = mock(FollowController.class);
+        when(plugin.following.lead(eq(npc), eq(player), any(), eq(leadProfile.options()), eq(10d), eq(7d)))
+                .thenReturn(leader);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            verify(plugin.following).lead(npc, player, destinationNpc.getEntity().getLocation(),
+                    leadProfile.options(), 10, 7);
+        }
+    }
+
+    @Test void destinationLossPausesTheEscortUntilTheNpcReturns() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        Location destination = destinationNpc.getEntity().getLocation();
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            Object owner = leases.owner(npc);
+            assertNotNull(owner);
+
+            when(destinationNpc.isSpawned()).thenReturn(false);
+            when(destinationNpc.getStoredLocation()).thenReturn(destination);
+            when(player.getLocation()).thenReturn(destination);
+            stage.tick();
+            verify(plugin).retryConfiguredNpcs();
+            verify(plugin.following).stop(npc);
+            verify(controller, never()).finishStage(quester);
+            assertSame(owner, leases.owner(npc));
+
+            when(destinationNpc.isSpawned()).thenReturn(true);
+            stage.tick();
+            verify(controller).finishStage(quester);
+            assertNull(leases.owner(npc));
+        }
     }
 
     @Test void busyNpcIsNeverStolenAndWaitingPlayerCanRetry() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         Object otherOwner = new Object();
         assertTrue(leases.acquire(npc, otherOwner));
         try (var citizens = mockStatic(CitizensAPI.class)) {
@@ -112,6 +174,35 @@ class EscortStageTest {
             verify(plugin.following).follow(npc, player, profile.options());
             stage.left(player, quester);
             verify(plugin.following).release(npc);
+        }
+    }
+
+    @Test void provisioningUsesTheSameDestinationAsTheProfileAndSkipsDisabledRoutes() {
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("escorts.disabled.npc-id", -1);
+        config.set("escorts.disabled.destination-npc-id", 21);
+        config.set("escorts.invalid.npc-id", 22);
+        config.set("escorts.invalid.destination", 12.5);
+        config.set("escorts.route.npc-id", 7);
+        config.set("escorts.route.destination-npc-id", 12);
+        config.set("escorts.route.destination.npc-id", 23);
+        when(plugin.getConfig()).thenReturn(config);
+        doCallRealMethod().when(plugin).ensureConfiguredNpcs();
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        var home = destinationNpc.getEntity().getLocation();
+        when(destinationNpc.isSpawned()).thenReturn(false, true);
+        when(destinationNpc.getStoredLocation()).thenReturn(home);
+        try (var citizens = mockStatic(CitizensAPI.class)) {
+            citizens.when(CitizensAPI::hasImplementation).thenReturn(true);
+            citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+            plugin.ensureConfiguredNpcs();
+            verify(registry).getById(7);
+            verify(registry).getById(12);
+            verifyNoMoreInteractions(registry);
+            verify(npc, never()).getStoredLocation();
+            verify(destinationNpc).spawn(home);
         }
     }
 
@@ -165,6 +256,7 @@ class EscortStageTest {
     @Test void missingProfileOnReloadReleasesNpcAndResumesWhenRestored() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         when(plugin.profile("route")).thenReturn(profile)
                 .thenThrow(new IllegalArgumentException("Missing route")).thenReturn(profile);
         try (var citizens = mockStatic(CitizensAPI.class)) {
@@ -186,10 +278,11 @@ class EscortStageTest {
     @Test void changedMovementOptionsReplaceControllerWithoutLosingLeaseOrOrigin() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         Location origin = new Location(mock(World.class), 2, 64, 0);
-        when(npcEntityLocation().clone()).thenReturn(origin);
+        when(npc.getEntity().getLocation().clone()).thenReturn(origin);
         var updated = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options().withDoors(false),
-                EscortProfile.EndPolicy.RETURN_TO_START, null, false, false, -1);
+                EscortProfile.EndPolicy.RETURN_TO_START, false, false, -1);
         when(plugin.profile("route")).thenReturn(profile, profile, updated);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
@@ -227,15 +320,17 @@ class EscortStageTest {
         verify(plugin.getLogger()).warning(contains("invalid"));
     }
 
-    @Test void returnToStartPolicyTeleportsNpcBackToSnapshotOriginOnRelease() {
+    @Test void returnHomeTeleportsNpcBackToCitizensPositionOnRelease() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
-        Location startClone = mock(Location.class);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        Location citizensOrigin = mock(Location.class);
         World world = npc.getEntity().getLocation().getWorld();
-        when(startClone.getWorld()).thenReturn(world);
-        when(npc.getEntity().getLocation().clone()).thenReturn(startClone);
-        var returnProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.RETURN_TO_START, null, false, false, -1);
+        when(citizensOrigin.getWorld()).thenReturn(world);
+        when(citizensOrigin.clone()).thenReturn(citizensOrigin);
+        when(npc.getEntity().getLocation().clone()).thenReturn(citizensOrigin);
+        var returnProfile = new EscortProfile(7, 12, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.RETURN_HOME, false, false, -1, false, 10, 7, null);
         when(plugin.profile("route")).thenReturn(returnProfile);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
@@ -243,26 +338,31 @@ class EscortStageTest {
             stage.started(quester);
             stage.tick();
             stage.ended(quester);
-            verify(npc).teleport(eq(startClone), eq(org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN));
+            verify(npc).teleport(eq(citizensOrigin), eq(org.bukkit.event.player.PlayerTeleportEvent.TeleportCause.PLUGIN));
         }
     }
 
-    @Test void cloneNpcModeSpawnsPerPlayerCloneAndDestroysItOnEnd() {
+    @Test void cloneNpcModeSpawnsPerPlayerCloneAtCitizensPositionAndDestroysItOnEnd() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         NPC cloned = mock(NPC.class);
         var entity = npc.getEntity();
+        var home = new Location(entity.getLocation().getWorld(), 1, 64, 0);
+        when(entity.getLocation().clone()).thenReturn(home);
         when(npc.clone()).thenReturn(cloned);
-        when(cloned.isSpawned()).thenReturn(true);
+        when(cloned.isSpawned()).thenReturn(false, true);
+        when(cloned.spawn(home)).thenReturn(true);
         when(cloned.getEntity()).thenReturn(entity);
-        var cloneProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.STAY, null, true, false, -1);
+        var cloneProfile = new EscortProfile(7, 12, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, true, false, -1, false, 10, 7, null);
         when(plugin.profile("route")).thenReturn(cloneProfile);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
             var stage = new EscortStage(controller, plugin, "route");
             stage.started(quester);
             stage.tick();
+            verify(cloned).spawn(home);
             verify(plugin.following).follow(cloned, player, cloneProfile.options());
             stage.ended(quester);
             verify(plugin.following).release(cloned);
@@ -272,7 +372,7 @@ class EscortStageTest {
 
     private EscortStage cloneStage() {
         var cloneProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.STAY, null, true, false, -1, false, 10, 7, NpcDialog.cartelEnforcer());
+                EscortProfile.EndPolicy.STAY, true, false, -1, false, 10, 7, NpcDialog.cartelEnforcer());
         when(plugin.profile("route")).thenReturn(cloneProfile);
         var stage = new EscortStage(controller, plugin, "route");
         stage.started(quester);
@@ -314,7 +414,7 @@ class EscortStageTest {
         when(registry.getById(7)).thenReturn(npc);
         NPC failed = mock(NPC.class), retry = mock(NPC.class);
         when(npc.clone()).thenReturn(failed, retry);
-        when(npcEntityLocation().clone()).thenReturn(new Location(mock(World.class), 0, 64, 0));
+        when(npc.getEntity().getLocation().clone()).thenReturn(new Location(mock(World.class), 0, 64, 0));
         when(retry.isSpawned()).thenReturn(true);
         var entity = npc.getEntity();
         when(retry.getEntity()).thenReturn(entity);
@@ -357,8 +457,9 @@ class EscortStageTest {
     @Test void npcDeathFailsObjectiveAndCancelsOrBranchesQuest() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
-        var deathProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.STAY, null, false, true, -1);
+        when(registry.getById(12)).thenReturn(destinationNpc);
+        var deathProfile = new EscortProfile(7, 12, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, false, true, -1, false, 10, 7, null);
         when(plugin.profile("route")).thenReturn(deathProfile);
         fr.skytasul.quests.api.quests.Quest quest = mock(fr.skytasul.quests.api.quests.Quest.class);
         when(controller.getBranch().getQuest()).thenReturn(quest);
@@ -378,7 +479,7 @@ class EscortStageTest {
         var config = new org.bukkit.configuration.file.YamlConfiguration();
         when(plugin.getConfig()).thenReturn(config);
         var route = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.STAY, null, false, false, -1, true, 10, 7);
+                EscortProfile.EndPolicy.STAY, false, false, -1, true, 10, 7);
         when(plugin.profile("route")).thenReturn(route);
         when(npc.getName()).thenReturn("Guide");
         var registry = mock(NPCRegistry.class);
@@ -411,6 +512,7 @@ class EscortStageTest {
     @Test void clickingEscortedNpcOpensConfiguredProfileDialog() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);
+        when(registry.getById(12)).thenReturn(destinationNpc);
         when(npc.getName()).thenReturn("Merchant");
         when(npc.getId()).thenReturn(7);
         when(player.getName()).thenReturn("Sab");
@@ -424,14 +526,14 @@ class EscortStageTest {
         when(player.getLocation().distanceSquared(npcEntity.getLocation())).thenReturn(4.0);
         NpcDialog dialog = new NpcDialog(
                 "Escorting {npc}",
-                "Stay close, {player}! Heading to {x}, {y}, {z}.",
+                "Stay close, {player}! Taking you to {destination} at {x}, {y}, {z}.",
                 List.of(new NpcDialog.Button("Info", "/lumifollow close")),
                 new NpcDialog.Button("Close", "/lumifollow close", NpcDialog.Icon.CLOSE, "Close"),
                 1,
                 true
         );
-        var dialogProfile = new EscortProfile(7, "world", 10, 64, 0, 4, FollowOptions.defaults(),
-                EscortProfile.EndPolicy.STAY, null, false, false, -1, false, 6.0, 2.5, dialog);
+        var dialogProfile = new EscortProfile(7, 12, 4, FollowOptions.defaults(),
+                EscortProfile.EndPolicy.STAY, false, false, -1, false, 6.0, 2.5, dialog);
         when(plugin.profile("route")).thenReturn(dialogProfile);
         try (var citizens = mockStatic(CitizensAPI.class)) {
             citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
@@ -442,7 +544,7 @@ class EscortStageTest {
             var captor = org.mockito.ArgumentCaptor.forClass(NpcDialog.class);
             verify(plugin).showDialog(eq(player), captor.capture());
             assertEquals("Escorting Merchant", captor.getValue().title());
-            assertEquals("Stay close, Sab! Heading to 10.0, 64.0, 0.0.", captor.getValue().body());
+            assertEquals("Stay close, Sab! Taking you to Contact at 10.0, 64.0, 0.0.", captor.getValue().body());
         }
     }
 }

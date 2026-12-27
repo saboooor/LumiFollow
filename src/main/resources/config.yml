@@ -1,33 +1,24 @@
 # Refer to these profiles from a BeautyQuests stage using stageType: lumi-follow.
-# Set npc-id to an existing Citizens NPC ID before adding the stage to a quest.
+# Set npc-id and destination-npc-id to existing Citizens NPC IDs before adding the stage to a quest.
+# NPC skins and home positions are managed directly in Citizens.
 messages:
   npc-busy: "§eYour escort NPC is unavailable or busy. This objective will wait."
   npc-died: "§cYour escort NPC was killed!"
   # Optional player messages for NPC-led routes. Uncomment either to enable it.
   # lead-waiting: "§e{npc} is waiting. Get within {resume_distance} blocks to continue."
   # lead-resumed: "§a{npc} is moving again."
-  stage-description: "Escort {npc} to {world} ({x}, {y}, {z})"
+  stage-description: "Escort {npc} to {destination}"
 
 escorts:
   default:
     npc-id: -1
-    # Optional Minecraft username; omit or leave blank to keep the Citizens skin.
-    npc-skin: ""
-    # Alternatively use signed texture data (base64 values, not an image URL):
-    # npc-skin:
-    #   name: escort
-    #   texture: "<base64 texture value>"
-    #   signature: "<texture signature>"
-    destination:
-      world: world
-      x: 0.5
-      y: 64
-      z: 0.5
+    # Citizens NPC ID that the escorted NPC travels to.
+    destination-npc-id: -1
     lead-player: true
     max-player-distance: 10
     resume-player-distance: 7
     arrival-radius: 4
-    # STAY, RETURN_TO_START, or RETURN_HOME
+    # STAY, RETURN_TO_START, or RETURN_HOME (returns to the NPC's Citizens position)
     on-end: STAY
     clone-npc: false
     fail-on-npc-death: false

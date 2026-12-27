@@ -75,27 +75,24 @@ are ignored; copy any custom door/climb settings into the quest option.
 
 LumiFollow also registers the `lumi-follow` **stage type**, distinct from the option with
 the same name. Configure `escorts.<profile>` in `plugins/LumiFollow/config.yml`, including
-a persistent Citizens `npc-id` and destination. Then use:
+a persistent Citizens `npc-id` and `destination-npc-id` (the Citizens NPC ID that the escorted
+NPC travels to, or `destination: <npc-id>`). Then use:
 
 ```yaml
 stageType: lumi-follow
 profile: default
 ```
 
-This objective escorts that NPC to the profile destination and completes when both the
-player and NPC arrive and validation requirements pass. The follow option runs alongside
-an objective; the escort stage is itself an objective. The default profile is an example
-and must be configured for your server's NPC and world.
+This objective escorts that NPC to the destination NPC and completes when both the
+player and escorted NPC arrive within `arrival-radius` and validation requirements pass.
+The follow option runs alongside an objective; the escort stage is itself an objective.
+The default profile is an example and must be configured for your server's Citizens NPCs.
+NPC skins and home positions are managed directly in Citizens.
 
 Escort profiles in `config.yml` also support:
-- `npc-skin`: a Minecraft username (for example, `npc-skin: Notch`) or a section containing
-  `name`, `texture`, and `signature` for a signed Citizens skin. Texture and signature are
-  the base64 property values, not an image URL. Applies to player NPCs on startup and
-  `/lumifollow reload`, including existing Citizens NPCs; new escort clones inherit the
-  template's skin. Omit it or leave it blank to preserve the existing skin. Removing the
-  setting does not restore an earlier skin. Username skins are fetched by Citizens.
-- `on-end`: `STAY` (default), `RETURN_TO_START` (returns to the NPC's snapshot origin), or `RETURN_HOME` (returns to `home.world`, `home.x`, `home.y`, `home.z`).
-- `clone-npc`: spawns a per-player temporary clone of the template NPC so multiple players can run the escort concurrently, destroying the clone when the stage ends.
+- `destination-npc-id` (or `destination: <npc-id>` / `destination.npc-id`): the target Citizens NPC ID that the escorted NPC travels toward.
+- `on-end`: `STAY` (default), `RETURN_TO_START`, or `RETURN_HOME` (returns the NPC to the position it was set to in Citizens).
+- `clone-npc`: spawns a per-player temporary clone of the template NPC at its Citizens position so multiple players can run the escort concurrently, destroying the clone when the stage ends.
 - `fail-on-npc-death` and `death-branch`: fails the escort if the NPC dies or despawns mid-escort, either switching to `death-branch` (when `>= 0`) or cancelling the quest.
 - `close-doors-delay-ticks`: automatically closes doors/gates opened by the NPC once it has moved past them.
 - `mount-vehicles`: allows the NPC to board an available passenger seat when the player enters a boat, minecart, or mount.

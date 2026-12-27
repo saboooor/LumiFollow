@@ -17,10 +17,8 @@ import net.citizensnpcs.api.npc.NPCRegistry;
 import org.bukkit.Bukkit;
 import org.bukkit.Location;
 import org.bukkit.Material;
-import org.bukkit.World;
 import org.bukkit.command.PluginCommand;
 import org.bukkit.configuration.ConfigurationSection;
-import org.bukkit.entity.EntityType;
 import org.bukkit.entity.LivingEntity;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
@@ -29,7 +27,6 @@ import org.bukkit.event.Listener;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.plugin.java.JavaPlugin;
 import org.bukkit.scheduler.BukkitTask;
-import java.nio.charset.StandardCharsets;
 import java.util.*;
 
 public final class LumiFollowPlugin extends JavaPlugin implements Listener {
@@ -39,6 +36,7 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
     // BeautyQuests loads this option for every stage. Dispatch only to options with questers.
     final Set<FollowStageOption<?>> activeFollowOptions = Collections.newSetFromMap(new IdentityHashMap<>());
     final NpcLeases leases = new NpcLeases();
+    private final Map<Integer, Location> citizensHomes = new HashMap<>();
     LumiFollow following;
     private int lastNpcRetryTick = -1;
     private BukkitTask task;
@@ -151,6 +149,7 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         ensureConfiguredNpcs();
     }
     @EventHandler public void onCitizensReload(CitizensReloadEvent event) {
+        citizensHomes.clear();
         ensureConfiguredNpcs();
     }
     @EventHandler(priority = EventPriority.HIGH)
@@ -267,6 +266,14 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         lastNpcRetryTick = tick;
         ensureConfiguredNpcs();
     }
+    Location citizensHome(NPC npc) {
+        if (npc == null) return null;
+        Location recorded = citizensHomes.get(npc.getId());
+        if (recorded != null) return recorded.clone();
+        Location home = EscortStage.snapshotLocation(npc);
+        if (home != null && leases.owner(npc) == null) citizensHomes.put(npc.getId(), home);
+        return home;
+    }
     void ensureConfiguredNpcs() {
         try {
             if (!CitizensAPI.hasImplementation()) return;
@@ -274,54 +281,33 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
             if (registry == null) return;
             ConfigurationSection escorts = getConfig().getConfigurationSection("escorts");
             if (escorts == null) return;
-            boolean createdAny = false;
             for (String key : escorts.getKeys(false)) {
                 ConfigurationSection sub = escorts.getConfigurationSection(key);
                 if (sub == null) continue;
-                int npcId = sub.getInt("npc-id", -1);
-                if (npcId < 0) continue;
-                NPC npc = registry.getById(npcId);
-                String npcName = sub.getString("npc-name", "").trim();
-                Location spawnLoc = npc == null ? readSpawnLocation(sub) : null;
-                if (npc == null && !npcName.isEmpty() && spawnLoc != null) {
-                    UUID uuid = UUID.nameUUIDFromBytes(("lumifollow-npc-" + npcId).getBytes(StandardCharsets.UTF_8));
-                    npc = registry.createNPC(EntityType.PLAYER, uuid, npcId, npcName);
-                    npc.setProtected(true);
-                    npc.data().setPersistent("collidable", false);
-                    createdAny = true;
+                int npcId, destinationId;
+                try {
+                    npcId = EscortProfile.readNpcId(sub, "npc-id");
+                    if (npcId < 0) continue;
+                    destinationId = EscortProfile.readDestinationNpcId(sub);
+                } catch (IllegalArgumentException ignored) {
+                    // Profile loading reports invalid IDs. Keep provisioning other routes.
+                    continue;
                 }
-                if (npc != null) {
-                    try {
-                        NpcSkin skin = NpcSkin.read(sub);
-                        if (skin != null && skin.apply(npc)) createdAny = true;
-                    } catch (IllegalArgumentException ex) {
-                        getLogger().warning("Invalid skin for escort profile '" + key + "': " + ex.getMessage());
-                    }
-                    if (!npc.isSpawned()) {
-                        if (spawnLoc == null) spawnLoc = readSpawnLocation(sub);
-                        if (spawnLoc != null) npc.spawn(spawnLoc);
-                    }
-                }
-            }
-            if (createdAny) {
-                registry.saveToStore();
+                if (npcId == destinationId) continue;
+                ensureNpcSpawnedAndRecordHome(registry, npcId);
+                ensureNpcSpawnedAndRecordHome(registry, destinationId);
             }
         } catch (Throwable ignored) {}
     }
-    private static Location readSpawnLocation(ConfigurationSection sub) {
-        ConfigurationSection locSec = sub.getConfigurationSection("home");
-        if (locSec == null) {
-            locSec = sub.getConfigurationSection("destination");
+    private void ensureNpcSpawnedAndRecordHome(NPCRegistry registry, int npcId) {
+        if (npcId < 0) return;
+        NPC npc = registry.getById(npcId);
+        if (npc == null) return;
+        if (!npc.isSpawned()) {
+            Location stored = npc.getStoredLocation();
+            if (stored != null && stored.getWorld() != null) npc.spawn(stored);
         }
-        if (locSec == null) return null;
-        String worldName = locSec.getString("world", sub.getString("destination.world", "world"));
-        if (worldName == null || worldName.isBlank()) return null;
-        World world = Bukkit.getWorld(worldName);
-        if (world == null) return null;
-        if (!(locSec.get("x") instanceof Number) || !(locSec.get("y") instanceof Number) || !(locSec.get("z") instanceof Number)) {
-            return null;
-        }
-        return new Location(world, locSec.getDouble("x"), locSec.getDouble("y"), locSec.getDouble("z"));
+        if (!citizensHomes.containsKey(npcId)) citizensHome(npc);
     }
     boolean releaseNpcLease(int npcId) {
         for (NPC npc : List.copyOf(leases.snapshot().keySet())) {
@@ -348,26 +334,52 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         return getConfig().getString("messages.npc-died", EscortStage.DEFAULT_DIED_MESSAGE);
     }
     String formatStageDescription(EscortProfile profile) {
-        String template = getConfig().getString("messages.stage-description",
-                "Escort {npc} to {world} ({x}, {y}, {z})");
+        String defaultTemplate = profile.hasDestinationNpc()
+                ? "Escort {npc} to {destination}"
+                : "Escort {npc} to {world} ({x}, {y}, {z})";
+        String template = getConfig().getString("messages.stage-description", defaultTemplate);
         if (template == null) return null;
         String npcName = "NPC " + profile.npcId();
+        String destNpcName = profile.hasDestinationNpc() ? "NPC " + profile.destinationNpcId() : "";
+        Location destLoc = null;
         try {
             if (CitizensAPI.hasImplementation()) {
                 NPC npc = CitizensAPI.getNPCRegistry().getById(profile.npcId());
                 if (npc != null && npc.getName() != null && !npc.getName().isBlank()) {
                     npcName = npc.getName();
                 }
+                if (profile.hasDestinationNpc()) {
+                    NPC dest = CitizensAPI.getNPCRegistry().getById(profile.destinationNpcId());
+                    if (dest != null) {
+                        if (dest.getName() != null && !dest.getName().isBlank()) {
+                            destNpcName = dest.getName();
+                        }
+                        destLoc = EscortStage.snapshotLocation(dest);
+                    }
+                }
             }
         } catch (Throwable ignored) {}
+        String world = profile.hasDestinationNpc()
+                ? (destLoc != null && destLoc.getWorld() != null ? destLoc.getWorld().getName() : "unknown")
+                : profile.world();
+        String x = profile.hasDestinationNpc() ? (destLoc != null ? String.valueOf(destLoc.getX()) : "0.0") : String.valueOf(profile.x());
+        String y = profile.hasDestinationNpc() ? (destLoc != null ? String.valueOf(destLoc.getY()) : "0.0") : String.valueOf(profile.y());
+        String z = profile.hasDestinationNpc() ? (destLoc != null ? String.valueOf(destLoc.getZ()) : "0.0") : String.valueOf(profile.z());
+        String destination = profile.hasDestinationNpc()
+                ? destNpcName
+                : world + " (" + x + ", " + y + ", " + z + ")";
         return template
                 .replace("{npc}", npcName)
                 .replace("{npc_name}", npcName)
                 .replace("{npc_id}", String.valueOf(profile.npcId()))
-                .replace("{world}", profile.world())
-                .replace("{x}", String.valueOf(profile.x()))
-                .replace("{y}", String.valueOf(profile.y()))
-                .replace("{z}", String.valueOf(profile.z()));
+                .replace("{destination}", destination)
+                .replace("{destination_npc}", destNpcName)
+                .replace("{destination_npc_name}", destNpcName)
+                .replace("{destination_npc_id}", profile.hasDestinationNpc() ? String.valueOf(profile.destinationNpcId()) : "")
+                .replace("{world}", world)
+                .replace("{x}", x)
+                .replace("{y}", y)
+                .replace("{z}", z);
     }
     EscortProfile profile(String name) {
         ConfigurationSection section = getConfig().getConfigurationSection("escorts." + name);
@@ -395,6 +407,7 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         activeFollowOptions.clear();
         followOptions.clear();
         leases.clear();
+        citizensHomes.clear();
         if (following != null) following.close();
     }
 }

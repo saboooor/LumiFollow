@@ -107,12 +107,9 @@ public final class EscortStage extends AbstractStage {
     }
     private void returnNpcOnEnd(Session session) {
         if (profile == null || profile.endPolicy() == EscortProfile.EndPolicy.STAY || !session.npc.isSpawned()) return;
-        Location destination = null;
-        if (profile.endPolicy() == EscortProfile.EndPolicy.RETURN_HOME && profile.home() != null) {
-            destination = profile.home().toBukkitLocation();
-        }
+        Location destination = session.startLocation;
         if (destination == null) {
-            destination = session.startLocation;
+            destination = plugin.citizensHome(session.npc);
         }
         if (destination != null && destination.getWorld() != null) {
             session.npc.teleport(destination, TeleportCause.PLUGIN);
@@ -144,33 +141,41 @@ public final class EscortStage extends AbstractStage {
             NPC npc = acquireTargetNpc(quester, session);
             if (sessions.get(quester) != session) continue;
             if (npc == null) {
-                if (!session.notified) {
-                    String busyMsg = plugin.npcBusyMessage();
-                    player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
-                    session.notified = true;
-                }
+                notifyBusyOnce(player, session);
                 continue;
             }
-            session.notified = false;
-            if (profile.leadPlayer()) {
-                org.bukkit.World world = org.bukkit.Bukkit.getWorld(profile.world());
-                if (world == null) {
+            Location destination = null;
+            if (profile.hasDestinationNpc() || profile.leadPlayer()) {
+                destination = resolveDestinationLocation();
+                if (sessions.get(quester) != session) continue;
+                if (destination == null || destination.getWorld() == null) {
                     session.waiting = false;
                     plugin.following.stop(npc);
                     continue;
                 }
-                var leader = plugin.following.lead(npc, player, new Location(world, profile.x(), profile.y(), profile.z()),
+            }
+            session.notified = false;
+            if (profile.leadPlayer()) {
+                var leader = plugin.following.lead(npc, player, destination,
                         profile.options(), profile.maxPlayerDistance(), profile.resumePlayerDistance());
                 if (leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
             } else {
                 session.waiting = false;
                 plugin.following.follow(npc, player, profile.options());
             }
-            if (profile.arrived(player.getLocation()) && profile.arrived(npc.getEntity().getLocation())
+            if (profile.arrived(player.getLocation(), destination)
+                    && profile.arrived(npc.getEntity().getLocation(), destination)
                     && matchesRequirements(player, false)) {
                 ended(quester);
                 finishStage(quester);
             }
+        }
+    }
+    private void notifyBusyOnce(Player player, Session session) {
+        if (!session.notified) {
+            String busyMsg = plugin.npcBusyMessage();
+            player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
+            session.notified = true;
         }
     }
     private NPC acquireTargetNpc(Quester quester, Session session) {
@@ -187,8 +192,10 @@ public final class EscortStage extends AbstractStage {
         if (session.npc != null && (profile.cloneNpc() || session.npc != existing)) release(session);
         if (existing == null || sessions.get(quester) != session) return null;
         if (!profile.cloneNpc()) {
-            if (!existing.isSpawned() || !plugin.leases.acquire(existing, session)) return null;
-            if (session.npc == null) session.startLocation = snapshotLocation(existing);
+            if (!existing.isSpawned()) return null;
+            Location initialHome = session.npc == null ? snapshotHome(existing) : session.startLocation;
+            if (!plugin.leases.acquire(existing, session)) return null;
+            session.startLocation = initialHome;
             session.npc = existing;
             return existing;
         }
@@ -197,8 +204,7 @@ public final class EscortStage extends AbstractStage {
         // Citizens registers the clone immediately. Clone and spawn events can end the stage.
         try {
             if (!cloned.isSpawned()) {
-                Location spawnLoc = profile.home() != null ? profile.home().toBukkitLocation() : null;
-                if (spawnLoc == null) spawnLoc = snapshotLocation(existing);
+                Location spawnLoc = snapshotHome(existing);
                 if (spawnLoc == null || !cloned.spawn(spawnLoc)) return null;
             }
             if (!cloned.isSpawned() || sessions.get(quester) != session || !plugin.leases.acquire(cloned, session))
@@ -210,9 +216,28 @@ public final class EscortStage extends AbstractStage {
             if (plugin.leases.owner(cloned) == null) cloned.destroy();
         }
     }
-    private static Location snapshotLocation(NPC npc) {
+    private Location resolveDestinationLocation() {
+        if (!profile.hasDestinationNpc()) {
+            var world = org.bukkit.Bukkit.getWorld(profile.world());
+            return world == null ? null : new Location(world, profile.x(), profile.y(), profile.z());
+        }
+        NPC destNpc = CitizensAPI.getNPCRegistry().getById(profile.destinationNpcId());
+        if (destNpc == null || !destNpc.isSpawned()) {
+            plugin.retryConfiguredNpcs();
+            destNpc = CitizensAPI.getNPCRegistry().getById(profile.destinationNpcId());
+        }
+        if (destNpc == null || !destNpc.isSpawned()) return null;
+        return snapshotLocation(destNpc);
+    }
+    private Location snapshotHome(NPC npc) {
+        Location recorded = plugin.citizensHome(npc);
+        return recorded != null ? recorded : snapshotLocation(npc);
+    }
+    static Location snapshotLocation(NPC npc) {
+        if (npc == null) return null;
         if (npc.isSpawned() && npc.getEntity() != null && npc.getEntity().getLocation() != null) {
-            return npc.getEntity().getLocation().clone();
+            Location cloned = npc.getEntity().getLocation().clone();
+            return cloned != null ? cloned : npc.getEntity().getLocation();
         }
         return npc.getStoredLocation();
     }
@@ -253,6 +278,9 @@ public final class EscortStage extends AbstractStage {
         if (profile == null) return "Escort (profile '" + profileName + "' is not configured)";
         String formatted = plugin.formatStageDescription(profile);
         if (formatted != null) return formatted;
+        if (profile.hasDestinationNpc()) {
+            return "Escort NPC " + profile.npcId() + " to NPC " + profile.destinationNpcId();
+        }
         return "Escort NPC " + profile.npcId() + " to " + profile.world() + " ("
                 + profile.x() + ", " + profile.y() + ", " + profile.z() + ")";
     }
@@ -310,19 +338,43 @@ public final class EscortStage extends AbstractStage {
     }
     private void showDialog(Player player, Quester quester, NPC npc, NpcDialog dialog) {
         String npcName = npc.getName() != null && !npc.getName().isBlank() ? npc.getName() : "NPC " + profile.npcId();
+        Location destLoc = profile.hasDestinationNpc() ? resolveDestinationLocation() : null;
+        String destWorld = profile.hasDestinationNpc()
+                ? (destLoc != null && destLoc.getWorld() != null ? destLoc.getWorld().getName() : "unknown")
+                : profile.world();
+        String destX = profile.hasDestinationNpc() ? (destLoc != null ? Double.toString(destLoc.getX()) : "0.0") : Double.toString(profile.x());
+        String destY = profile.hasDestinationNpc() ? (destLoc != null ? Double.toString(destLoc.getY()) : "0.0") : Double.toString(profile.y());
+        String destZ = profile.hasDestinationNpc() ? (destLoc != null ? Double.toString(destLoc.getZ()) : "0.0") : Double.toString(profile.z());
+        String destNpcName = destinationNpcName();
+        String destinationText = profile.hasDestinationNpc()
+                ? destNpcName
+                : destWorld + " (" + destX + ", " + destY + ", " + destZ + ")";
         NpcDialog resolved = dialog.resolve(key -> switch (key) {
             case "player" -> player.getName();
             case "npc", "npc_name" -> npcName;
             case "npc_id" -> Integer.toString(profile.npcId());
-            case "world" -> profile.world();
-            case "x" -> Double.toString(profile.x());
-            case "y" -> Double.toString(profile.y());
-            case "z" -> Double.toString(profile.z());
+            case "destination" -> destinationText;
+            case "destination_npc", "destination_npc_name" -> destNpcName;
+            case "destination_npc_id" -> profile.hasDestinationNpc() ? Integer.toString(profile.destinationNpcId()) : "";
+            case "world" -> destWorld;
+            case "x" -> destX;
+            case "y" -> destY;
+            case "z" -> destZ;
             default -> {
                 Object val = getController().getData(quester, key, Object.class);
                 yield val != null ? String.valueOf(val) : null;
             }
         });
         plugin.showDialog(player, resolved);
+    }
+    private String destinationNpcName() {
+        if (!profile.hasDestinationNpc()) return "";
+        try {
+            NPC dest = CitizensAPI.getNPCRegistry().getById(profile.destinationNpcId());
+            if (dest != null && dest.getName() != null && !dest.getName().isBlank()) {
+                return dest.getName();
+            }
+        } catch (Throwable ignored) {}
+        return "NPC " + profile.destinationNpcId();
     }
 }
