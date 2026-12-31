@@ -170,6 +170,25 @@ class FollowStageOptionTest {
         option.stageStart(quester, controller);
     }
 
+    @Test void unsuccessfulStatusPublicationRetriesWithoutRepeatingASuccessfulUpdate() {
+        enableDialog(true);
+        var failure = new IllegalStateException("quest data unavailable");
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+            citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+            doThrow(failure).doNothing().when(controller).updateObjective(quester, "solicitation", "READY");
+            option.tick();
+            verify(plugin.following).stop(npc);
+            option.tick();
+            option.tick();
+            verify(controller, times(2)).updateObjective(quester, "solicitation", "READY");
+            verify(plugin.following, times(2)).follow(eq(npc), eq(player), any());
+        }
+    }
+
     @Test void busyNpcCannotPublishReadinessOrOpenAnotherSessionsDialog() {
         enableDialog(true);
         Object other = new Object();
@@ -199,7 +218,7 @@ class FollowStageOptionTest {
         return registry;
     }
 
-    private NPC changeObjectiveNpc(MockedStatic<Bukkit> bukkit, NPCRegistry registry) {
+    private NPC changeObjectiveNpc(MockedStatic<Bukkit> bukkit, NPCRegistry registry, PlayerQuester owner) {
         UUID id = UUID.randomUUID();
         Player body = mock(Player.class);
         NPC next = mock(NPC.class);
@@ -207,7 +226,7 @@ class FollowStageOptionTest {
         when(next.getEntity()).thenReturn(body);
         bukkit.when(() -> Bukkit.getEntity(id)).thenReturn(body);
         when(registry.getNPC(body)).thenReturn(next);
-        when(controller.getData(quester, "npc", String.class)).thenReturn(id.toString());
+        when(controller.getData(owner, "npc", String.class)).thenReturn(id.toString());
         return next;
     }
 
@@ -227,10 +246,35 @@ class FollowStageOptionTest {
         }
     }
 
+    @Test void brokenQuestDataDoesNotStopAnotherPlayersFollowerAndCanRecover() {
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            var registry = startWithNpc(bukkit, citizens);
+            var other = mock(PlayerQuester.class);
+            var visitor = mock(Player.class);
+            when(other.getPlayer()).thenReturn(Optional.of(visitor));
+            when(visitor.isOnline()).thenReturn(true);
+            when(controller.hasStarted(other)).thenReturn(true);
+            NPC second = changeObjectiveNpc(bukkit, registry, other);
+            var failure = new IllegalStateException("objective unavailable");
+            when(controller.getData(quester, "npc", String.class)).thenThrow(failure).thenReturn(entityId.toString());
+            option.stageStart(other, controller);
+            option.tick();
+            option.tick();
+            verify(plugin.following, times(2)).follow(eq(second), eq(visitor), any());
+            verify(plugin.following, times(2)).follow(eq(npc), eq(player), any());
+            verify(plugin.getLogger()).log(any(), anyString(), same(failure));
+            assertEquals(2, option.activeSessionCount());
+            assertEquals(2, plugin.leases.snapshot().size());
+            option.stopAll();
+            assertTrue(plugin.leases.snapshot().isEmpty());
+        }
+    }
+
     @Test void questEndingDuringNpcHandoffCannotLeaveAnUntrackedFollower() {
         try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
             var registry = startWithNpc(bukkit, citizens);
-            NPC next = changeObjectiveNpc(bukkit, registry);
+            NPC next = changeObjectiveNpc(bukkit, registry, quester);
             doAnswer(call -> {
                 option.stageEnd(quester, controller);
                 return null;
@@ -245,10 +289,10 @@ class FollowStageOptionTest {
     @Test void nestedReassignmentKeepsOnlyTheLatestNpcAndReleasesItAtStageEnd() {
         try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
             var registry = startWithNpc(bukkit, citizens);
-            NPC superseded = changeObjectiveNpc(bukkit, registry);
+            NPC superseded = changeObjectiveNpc(bukkit, registry, quester);
             var latest = new java.util.concurrent.atomic.AtomicReference<NPC>();
             doAnswer(call -> {
-                latest.set(changeObjectiveNpc(bukkit, registry));
+                latest.set(changeObjectiveNpc(bukkit, registry, quester));
                 option.stageUpdated(quester, controller);
                 return null;
             }).when(plugin.following).release(npc);
@@ -265,7 +309,7 @@ class FollowStageOptionTest {
     @Test void removedObjectiveDataDuringNpcHandoffLeavesTheQuestWaiting() {
         try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
             var registry = startWithNpc(bukkit, citizens);
-            NPC next = changeObjectiveNpc(bukkit, registry);
+            NPC next = changeObjectiveNpc(bukkit, registry, quester);
             doAnswer(call -> {
                 when(controller.getData(quester, "npc", String.class)).thenReturn(null);
                 return null;
@@ -273,7 +317,7 @@ class FollowStageOptionTest {
             option.tick();
             assertTrue(plugin.leases.snapshot().isEmpty());
             verify(plugin.following, never()).follow(eq(next), any(), any());
-            NPC restored = changeObjectiveNpc(bukkit, registry);
+            NPC restored = changeObjectiveNpc(bukkit, registry, quester);
             option.tick();
             verify(plugin.following).follow(eq(restored), eq(player), any());
         }

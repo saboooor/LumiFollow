@@ -28,8 +28,7 @@ public final class EscortStage extends AbstractStage {
     private EscortProfile profile;
     private boolean reloading, reloadRequested;
     private final Map<Quester, Session> sessions = new HashMap<>();
-    private static final class Session {
-        NPC npc;
+    private static final class Session extends QuestSession {
         Location startLocation;
         boolean cloned;
         boolean waiting;
@@ -174,55 +173,58 @@ public final class EscortStage extends AbstractStage {
             Quester quester = entry.getKey();
             Session session = entry.getValue();
             if (sessions.get(quester) != session) continue;
-            if (!getController().hasStarted(quester)) { ended(quester); continue; }
-            Player player = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
-            if (player == null || !player.isOnline() || player.isDead()) { release(session); continue; }
-            EscortProfile route = profile;
-            if (route == null) {
-                if (!session.notified) {
-                    player.sendMessage("§cThis escort is not configured yet (missing LumiFollow profile '"
-                            + profileName + "'). Please contact an administrator.");
-                    session.notified = true;
-                }
-                continue;
-            }
-            if (route.failOnDeath() && owns(session, session.npc) && isDeadOrDespawned(session.npc)) {
-                handleNpcDeath(quester, session, route, player);
-                continue;
-            }
-            NPC npc = acquireTargetNpc(quester, session, route);
-            if (npc == null) {
-                if (current(quester, session, route) && !session.notified) {
-                    String busyMsg = plugin.npcBusyMessage();
-                    player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
-                    session.notified = true;
-                }
-                continue;
-            }
-            session.notified = false;
-            FollowController leader = null;
-            if (route.leadPlayer()) {
-                org.bukkit.World world = org.bukkit.Bukkit.getWorld(route.world());
-                if (world == null) {
-                    session.waiting = false;
-                    plugin.following.stop(npc);
-                    continue;
-                }
-                leader = plugin.following.lead(npc, player, new Location(world, route.x(), route.y(), route.z()),
-                        route.options(), route.maxPlayerDistance(), route.resumePlayerDistance());
-            } else {
-                session.waiting = false;
-                plugin.following.follow(npc, player, route.options());
-            }
-            // Movement and requirement checks can end, replace or reconfigure the active escort.
-            if (!current(quester, session, route) || !owns(session, npc) || !player.isOnline() || player.isDead()
-                    || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity body) || !body.isValid() || body.isDead())
-                continue;
-            if (leader != null && leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
-            if (!route.arrived(player.getLocation()) || !route.arrived(body.getLocation())
-                    || !matchesRequirements(player, false)) continue;
-            if (endForTransition(quester, session, route, npc)) finishStage(quester);
+            session.update(plugin, profileName, () -> tickSession(quester, session));
         }
+    }
+    private void tickSession(Quester quester, Session session) {
+        if (!getController().hasStarted(quester)) { ended(quester); return; }
+        Player player = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
+        if (player == null || !player.isOnline() || player.isDead()) { release(session); return; }
+        EscortProfile route = profile;
+        if (route == null) {
+            if (!session.notified) {
+                player.sendMessage("§cThis escort is not configured yet (missing LumiFollow profile '"
+                        + profileName + "'). Please contact an administrator.");
+                session.notified = true;
+            }
+            return;
+        }
+        if (route.failOnDeath() && owns(session, session.npc) && isDeadOrDespawned(session.npc)) {
+            handleNpcDeath(quester, session, route, player);
+            return;
+        }
+        NPC npc = acquireTargetNpc(quester, session, route);
+        if (npc == null) {
+            if (current(quester, session, route) && !session.notified) {
+                String busyMsg = plugin.npcBusyMessage();
+                player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
+                session.notified = true;
+            }
+            return;
+        }
+        session.notified = false;
+        FollowController leader = null;
+        if (route.leadPlayer()) {
+            org.bukkit.World world = org.bukkit.Bukkit.getWorld(route.world());
+            if (world == null) {
+                session.waiting = false;
+                plugin.following.stop(npc);
+                return;
+            }
+            leader = plugin.following.lead(npc, player, new Location(world, route.x(), route.y(), route.z()),
+                    route.options(), route.maxPlayerDistance(), route.resumePlayerDistance());
+        } else {
+            session.waiting = false;
+            plugin.following.follow(npc, player, route.options());
+        }
+        // Movement and requirement checks can end, replace or reconfigure the active escort.
+        if (!current(quester, session, route) || !owns(session, npc) || !player.isOnline() || player.isDead()
+                || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity body) || !body.isValid() || body.isDead())
+            return;
+        if (leader != null && leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
+        if (!route.arrived(player.getLocation()) || !route.arrived(body.getLocation())
+                || !matchesRequirements(player, false)) return;
+        if (endForTransition(quester, session, route, npc)) finishStage(quester);
     }
     private NPC acquireTargetNpc(Quester quester, Session session, EscortProfile route) {
         if (session.cloned) {

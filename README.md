@@ -59,6 +59,11 @@ NPC. Ending/cancelling the objective, leaving the quest, unloading it, or disabl
 releases pursuit. LumiFollow never completes the objective or creates/destroys the NPC.
 The objective provider owns NPC creation, destruction and delivery progress.
 
+If an NPC or quest-data update fails, only that player's movement pauses.
+The session keeps its assigned NPC and retries on the next quest update.
+LumiFollow logs the first failure in a sequence and reports new failures
+after an update succeeds.
+
 Options are disabled by default; quests without this option do not acquire movement.
 Set `enabled: false` to disable it explicitly. Movement settings belong in the quest file,
 not LumiDrugs' `cartel.yml`. Stop the server before editing quest files and restart afterward.

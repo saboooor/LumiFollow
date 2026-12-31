@@ -274,6 +274,44 @@ class EscortStageTest {
         }
     }
 
+    @Test void oneBrokenNavigatorDoesNotStopOtherQuestersOrDestroyTheirClones() {
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        var other = mock(PlayerQuester.class);
+        var otherPlayer = mock(Player.class);
+        when(other.getPlayer()).thenReturn(Optional.of(otherPlayer));
+        when(otherPlayer.isOnline()).thenReturn(true);
+        var start = player.getLocation();
+        when(otherPlayer.getLocation()).thenReturn(start);
+        when(controller.hasStarted(other)).thenReturn(true);
+        var first = mock(NPC.class);
+        var second = mock(NPC.class);
+        var body = npc.getEntity();
+        for (var clone : List.of(first, second)) {
+            when(clone.isSpawned()).thenReturn(true);
+            when(clone.getEntity()).thenReturn(body);
+        }
+        when(npc.clone()).thenReturn(first, second);
+        var failure = new IllegalStateException("navigator unavailable");
+        when(plugin.following.follow(eq(first), any(), any())).thenThrow(failure).thenThrow(failure).thenReturn(null);
+        try (var citizens = registryWithGuide()) {
+            var stage = cloneStage();
+            stage.started(other);
+            stage.tick();
+            stage.tick();
+            stage.tick();
+            verify(plugin.following, times(3)).follow(eq(second), any(), any());
+            verify(plugin.following, times(3)).follow(eq(first), any(), any());
+            verify(plugin.getLogger()).log(any(), anyString(), same(failure));
+            assertEquals(2, stage.activeSessionCount());
+            assertEquals(2, leases.snapshot().size());
+            verify(plugin.following, never()).release(second);
+            stage.stopAll();
+            verify(first).destroy();
+            verify(second).destroy();
+            assertTrue(leases.snapshot().isEmpty());
+        }
+    }
+
     @Test void stoppingSeveralClonesSurvivesNestedStageEndEvents() {
         var other = mock(PlayerQuester.class);
         var secondPlayer = mock(Player.class);

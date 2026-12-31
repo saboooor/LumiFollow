@@ -36,7 +36,7 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     private boolean dialogSection;
     private boolean dialogDisabled;
     private final Map<Quester, Session> sessions = new HashMap<>();
-    private static final class Session { NPC npc; Solicitation solicitation; String published; }
+    private static final class Session extends QuestSession { Solicitation solicitation; String published; }
 
     FollowStageOption(Class<? extends T> stageClass, LumiFollowPlugin plugin) {
         super(stageClass);
@@ -183,7 +183,8 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     @Override public void stageUpdated(Quester quester, StageController controller) {
         if (acceptsUpdates(controller) && controller.hasStarted(quester)) {
             stageStart(quester, controller);
-            follow(quester, sessions.get(quester), controller);
+            Session session = sessions.get(quester);
+            if (session != null) session.update(plugin, npcData, () -> follow(quester, session, controller));
         }
     }
     private void release(Session session) {
@@ -204,9 +205,13 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         StageController controller = getStageController().orElse(null);
         if (controller == null || !enabled || !plugin.isEnabled()) { stopAll(); return; }
         for (var entry : List.copyOf(sessions.entrySet())) {
-            if (sessions.get(entry.getKey()) != entry.getValue()) continue;
-            if (!controller.hasStarted(entry.getKey())) stageEnd(entry.getKey(), controller);
-            else follow(entry.getKey(), entry.getValue(), controller);
+            Quester quester = entry.getKey();
+            Session session = entry.getValue();
+            if (sessions.get(quester) != session) continue;
+            session.update(plugin, npcData, () -> {
+                if (!controller.hasStarted(quester)) stageEnd(quester, controller);
+                else follow(quester, session, controller);
+            });
         }
     }
     private void follow(Quester quester, Session session, StageController controller) {
@@ -236,8 +241,16 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         Solicitation.State state = session.solicitation.update(living, player);
         // BeautyQuests can synchronously change the NPC or end the stage while publishing.
         if (!state.name().equals(session.published)) {
+            Solicitation active = session.solicitation;
+            String previous = session.published;
             session.published = state.name();
-            controller.updateObjective(quester, statusData, session.published);
+            try {
+                controller.updateObjective(quester, statusData, session.published);
+            } catch (RuntimeException failure) {
+                // Allow a retry unless a nested update has already changed this assignment.
+                if (session.solicitation == active && state.name().equals(session.published)) session.published = previous;
+                throw failure;
+            }
         }
         return state;
     }
