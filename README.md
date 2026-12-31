@@ -171,7 +171,10 @@ cannot be reconstructed automatically.
 
 Recovery searches only loaded chunks, respects the world border and teleport cancellation,
 and waits if no safe landing exists. Cross-world movement is disabled for the quest option
-by default. Disabling `follow-teleports` skips teleport-event recovery; distance recovery
+by default. A quest in that mode waits until the NPC and player share a world before
+starting a path. With `cross-world` enabled, the NPC pauses its old path during a
+world change and resumes once it reaches the player's world or the player returns.
+Disabling `follow-teleports` skips teleport-event recovery; distance recovery
 can still apply when `teleport-recovery` is enabled.
 
 If a player teleports several times in one tick, LumiFollow handles the last

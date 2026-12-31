@@ -523,6 +523,94 @@ class FollowControllerTest {
         assertFalse(controller.isFollowing());
         verify(npc, never()).teleport(any(), any());
     }
+
+    private Location moveTarget(World destinationWorld, double x) {
+        Location goal = new Location(destinationWorld, x, 64, 0);
+        when(target.getWorld()).thenReturn(destinationWorld);
+        when(target.getLocation()).thenReturn(goal);
+        return goal;
+    }
+
+    @Test void retryingAQuestInAnotherWorldNeverStartsAForbiddenPath() {
+        controller = new FollowController(plugin, npc, FollowOptions.defaults().withRecovery(true, true, false));
+        moveTarget(mock(World.class), 10);
+        assertFalse(controller.follow(target));
+        assertFalse(controller.follow(target));
+        verifyNoInteractions(scheduler);
+        verifyNoInteractions(navigator);
+        moveTarget(world, 10);
+        assertTrue(controller.follow(target));
+        verify(navigator).setTarget(target, false);
+    }
+
+    @Test void allowedCrossWorldStartTargetsThePlayerOnlyAfterRecovery() {
+        World other = mock(World.class);
+        Location goal = moveTarget(other, 10), landing = new Location(other, 6, 64, 0);
+        assertTrue(controller.follow(target));
+        verify(navigator, never()).setTarget(target, false);
+        doAnswer(call -> {
+            when(body.getWorld()).thenReturn(other);
+            when(body.getLocation()).thenReturn(landing);
+            return null;
+        }).when(npc).teleport(eq(landing), any());
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(goal, 4, 8)).thenReturn(landing);
+            controller.tick();
+            controller.tick();
+            verify(navigator).setTarget(target, false);
+        }
+    }
+
+    @Test void worldMismatchPausesTheOldPathAndReturningRestartsItImmediately() {
+        var options = FollowOptions.defaults().withRecovery(false, false, true).withDoors(false).withClimbing(false, 6, 100);
+        controller = new FollowController(plugin, npc, options);
+        assertTrue(controller.follow(target));
+        clearInvocations(navigator);
+        when(navigator.isNavigating()).thenReturn(true);
+        moveTarget(mock(World.class), 10);
+        controller.tick();
+        controller.tick();
+        verify(navigator).cancelNavigation();
+        verify(navigator, never()).setTarget(target, false);
+        verify(npc, never()).teleport(any(), any());
+        assertTrue(controller.isFollowing());
+        moveTarget(world, 10);
+        when(navigator.isNavigating()).thenReturn(false);
+        controller.tick();
+        verify(navigator).setTarget(target, false);
+    }
+
+    @Test void regularDistanceRecoverySupersedesQueuedTeleportForTheSameMove() {
+        controller.follow(target);
+        Location goal = moveTarget(world, 500), landing = new Location(world, 496, 64, 0);
+        Runnable queued = controller.deferredRecovery(target);
+        doAnswer(call -> {
+            when(body.getLocation()).thenReturn(landing);
+            return null;
+        }).when(npc).teleport(eq(landing), any());
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(goal, 4, 8)).thenReturn(landing);
+            controller.tick();
+            queued.run();
+            verify(npc).teleport(eq(landing), any());
+            verify(body).setFallDistance(0);
+        }
+    }
+
+    @Test void cancelledDeferredRecoveryCannotRetryImmediatelyButANewTeleportCan() {
+        controller.follow(target);
+        Location goal = moveTarget(world, 500), landing = new Location(world, 496, 64, 0);
+        try (var safe = mockStatic(SafeLocations.class)) {
+            safe.when(() -> SafeLocations.findNear(goal, 4, 8)).thenReturn(landing);
+            controller.deferredRecovery(target).run();
+            controller.tick();
+            verify(npc).teleport(eq(landing), any());
+            Location next = moveTarget(world, 900), nextLanding = new Location(world, 897, 64, 0);
+            safe.when(() -> SafeLocations.findNear(next, 4, 8)).thenReturn(nextLanding);
+            controller.deferredRecovery(target).run();
+            verify(npc).teleport(eq(nextLanding), any());
+        }
+    }
     @Test void sprintingRequiresTargetToActuallyMoveAway() {
         Location pursuer = new Location(world, 0, 64, 0), previous = new Location(world, 5, 64, 0);
         assertTrue(FollowController.runningAway(pursuer, previous, new Location(world, 5.3, 64, 0), true));

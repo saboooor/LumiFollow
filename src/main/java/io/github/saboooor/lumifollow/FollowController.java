@@ -25,8 +25,9 @@ public final class FollowController implements AutoCloseable {
     private Location destination;
     private double maxPlayerDistance, resumePlayerDistance;
     private boolean waiting, stopping;
-    private boolean closed, climbing;
+    private boolean closed, climbing, waitingForWorld;
     private int retryTicks, stuckTicks, recoveryTicks;
+    private long recoveryAttempt;
     private record PendingRecovery(Location from, Location landing) {}
     private PendingRecovery pendingRecovery;
     private Location lastLocation, previousTargetLocation;
@@ -44,8 +45,14 @@ public final class FollowController implements AutoCloseable {
     boolean follows(Player player) { return target != null && target == player; }
     Runnable deferredRecovery(Player player) {
         NavigationSettings scheduledFor = settings;
+        long scheduledAfter = recoveryAttempt;
         return () -> {
-            if (settings == scheduledFor && target == player && !closed) teleportCloser(player);
+            if (closed || settings != scheduledFor || target != player || pendingRecovery != null
+                    || recoveryAttempt != scheduledAfter) return;
+            // A new player teleport can bypass an earlier cooldown. A tick that already
+            // handled this move wins, even if the NPC teleport was cancelled.
+            recoveryTicks = 0;
+            recover();
         };
     }
     private boolean valid() {
@@ -57,6 +64,10 @@ public final class FollowController implements AutoCloseable {
     public boolean follow(Player player) {
         Objects.requireNonNull(player);
         if (closed || stopping || !valid() || !player.isOnline() || player.isDead()) return false;
+        if (!options.crossWorld() && !entity().getWorld().equals(player.getWorld())) {
+            if (follows(player)) stop();
+            return false;
+        }
         if (follows(player) && task != null && !isLeading()) return true;
         return start(player, null);
     }
@@ -78,7 +89,8 @@ public final class FollowController implements AutoCloseable {
         // setTarget fires synchronous Citizens events. A listener can stop or replace this run.
         try {
             runSettings.apply();
-            if (!isLeading()) runSettings.navigate(() -> navigator.setTarget(player, false));
+            if (!isLeading() && entity().getWorld().equals(startLocation.getWorld()))
+                runSettings.navigate(() -> navigator.setTarget(player, false));
             return settings == runSettings;
         } catch (RuntimeException ex) {
             if (settings == runSettings) stop();
@@ -143,8 +155,20 @@ public final class FollowController implements AutoCloseable {
         if (lastLocation != null && !here.getWorld().equals(lastLocation.getWorld())) resetMotion();
         if (!here.getWorld().equals(goal.getWorld())) {
             if (!options.crossWorld()) { stop(); return; }
+            if (!waitingForWorld) {
+                waitingForWorld = true;
+                NavigationSettings run = settings;
+                Navigator navigator = npc.getNavigator();
+                if (navigator.isNavigating()) navigator.cancelNavigation();
+                if (settings != run || !valid()) return;
+                resetMotion();
+            }
             if (options.teleportRecovery()) recover();
             return;
+        }
+        if (waitingForWorld) {
+            waitingForWorld = false;
+            retryTicks = options.updatePathTicks() - 1;
         }
         double distance = here.distanceSquared(goal);
         if (options.mountVehicles()) {
@@ -216,6 +240,7 @@ public final class FollowController implements AutoCloseable {
     }
     private boolean recover() {
         if (recoveryTicks > 0 || target == null) return false;
+        recoveryAttempt++;
         recoveryTicks = 20;
         return teleportCloser(target);
     }
@@ -274,6 +299,7 @@ public final class FollowController implements AutoCloseable {
         return here.getWorld().equals(landing.getWorld()) && here.distanceSquared(landing) <= 0.01;
     }
     private void resetAfterTeleport() {
+        waitingForWorld = false;
         entity().setVelocity(new Vector());
         entity().setFallDistance(0);
         resetMotion();
@@ -305,6 +331,7 @@ public final class FollowController implements AutoCloseable {
         if (task != null) task.cancel();
         pendingRecovery = null;
         recoveryTicks = 0;
+        waitingForWorld = false;
         task = null; target = null; previousTargetLocation = null; destination = null; waiting = false;
         NavigationSettings previous = settings;
         settings = null;
