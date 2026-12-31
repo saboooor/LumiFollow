@@ -158,12 +158,16 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         plugin.followOptions.add(this);
     }
     @Override public void stageUnload(StageController controller) {
-        stopAll();
         plugin.followOptions.remove(this);
+        stopAll();
         super.stageUnload(controller);
     }
+    private boolean acceptsUpdates(StageController controller) {
+        return enabled && plugin.isEnabled() && plugin.followOptions.contains(this)
+                && getStageController().orElse(null) == controller;
+    }
     @Override public void stageStart(Quester quester, StageController controller) {
-        if (!enabled || !plugin.isEnabled()) return;
+        if (!acceptsUpdates(controller)) return;
         if (sessions.isEmpty()) plugin.activeFollowOptions.add(this);
         sessions.computeIfAbsent(quester, ignored -> new Session());
     }
@@ -177,16 +181,18 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
     }
     @Override public void stageLeave(Player player, Quester quester, StageController controller) { stageEnd(quester, controller); }
     @Override public void stageUpdated(Quester quester, StageController controller) {
-        if (enabled && plugin.isEnabled() && controller.hasStarted(quester)) {
+        if (acceptsUpdates(controller) && controller.hasStarted(quester)) {
             stageStart(quester, controller);
             follow(quester, sessions.get(quester), controller);
         }
     }
     private void release(Session session) {
-        if (session.npc != null && plugin.leases.release(session.npc, session)) plugin.following.release(session.npc);
+        // Cancelling Citizens navigation can synchronously start another assignment.
+        NPC npc = session.npc;
         session.npc = null;
         session.solicitation = null;
         session.published = null;
+        if (npc != null && plugin.leases.release(npc, session)) plugin.following.release(npc);
     }
     void stopAll() {
         plugin.activeFollowOptions.remove(this);
@@ -208,7 +214,12 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         if (player == null || !player.isOnline() || player.isDead()) { release(session); return; }
         String value = controller.getData(quester, npcData, String.class);
         NPC npc = resolve(value);
-        if (session.npc != null && session.npc != npc) release(session);
+        if (session.npc != null && session.npc != npc) {
+            release(session);
+            if (!acceptsUpdates(controller) || sessions.get(quester) != session || session.npc != null
+                    || !controller.hasStarted(quester) || !player.isOnline() || player.isDead()
+                    || !Objects.equals(value, controller.getData(quester, npcData, String.class))) return;
+        }
         if (npc == null || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity living)) { release(session); return; }
         if (!plugin.leases.acquire(npc, session)) return;
         session.npc = npc;

@@ -188,6 +188,97 @@ class FollowStageOptionTest {
         }
     }
 
+    private NPCRegistry startWithNpc(MockedStatic<Bukkit> bukkit, MockedStatic<CitizensAPI> citizens) {
+        enable();
+        var registry = mock(NPCRegistry.class);
+        when(registry.getNPC(player)).thenReturn(npc);
+        bukkit.when(() -> Bukkit.getEntity(entityId)).thenReturn(player);
+        citizens.when(CitizensAPI::getNPCRegistries).thenReturn(List.of(registry));
+        option.stageUpdated(quester, controller);
+        assertNotNull(plugin.leases.owner(npc));
+        return registry;
+    }
+
+    private NPC changeObjectiveNpc(MockedStatic<Bukkit> bukkit, NPCRegistry registry) {
+        UUID id = UUID.randomUUID();
+        Player body = mock(Player.class);
+        NPC next = mock(NPC.class);
+        when(next.isSpawned()).thenReturn(true);
+        when(next.getEntity()).thenReturn(body);
+        bukkit.when(() -> Bukkit.getEntity(id)).thenReturn(body);
+        when(registry.getNPC(body)).thenReturn(next);
+        when(controller.getData(quester, "npc", String.class)).thenReturn(id.toString());
+        return next;
+    }
+
+    @Test void updatesDuringOrAfterUnloadCannotReacquireTheReleasedNpc() {
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            startWithNpc(bukkit, citizens);
+            doAnswer(call -> {
+                option.stageUpdated(quester, controller);
+                return null;
+            }).when(plugin.following).release(npc);
+            option.stageUnload(controller);
+            option.stageUpdated(quester, controller);
+            assertEquals(0, option.activeSessionCount());
+            assertFalse(plugin.activeFollowOptions.contains(option));
+            assertTrue(plugin.leases.snapshot().isEmpty());
+            verify(plugin.following).follow(eq(npc), eq(player), any());
+        }
+    }
+
+    @Test void questEndingDuringNpcHandoffCannotLeaveAnUntrackedFollower() {
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            var registry = startWithNpc(bukkit, citizens);
+            NPC next = changeObjectiveNpc(bukkit, registry);
+            doAnswer(call -> {
+                option.stageEnd(quester, controller);
+                return null;
+            }).when(plugin.following).release(npc);
+            option.stageUpdated(quester, controller);
+            assertEquals(0, option.activeSessionCount());
+            assertTrue(plugin.leases.snapshot().isEmpty());
+            verify(plugin.following, never()).follow(eq(next), any(), any());
+        }
+    }
+
+    @Test void nestedReassignmentKeepsOnlyTheLatestNpcAndReleasesItAtStageEnd() {
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            var registry = startWithNpc(bukkit, citizens);
+            NPC superseded = changeObjectiveNpc(bukkit, registry);
+            var latest = new java.util.concurrent.atomic.AtomicReference<NPC>();
+            doAnswer(call -> {
+                latest.set(changeObjectiveNpc(bukkit, registry));
+                option.stageUpdated(quester, controller);
+                return null;
+            }).when(plugin.following).release(npc);
+            option.tick();
+            assertEquals(Set.of(latest.get()), plugin.leases.snapshot().keySet());
+            verify(plugin.following, never()).follow(eq(superseded), any(), any());
+            verify(plugin.following).follow(eq(latest.get()), eq(player), any());
+            option.stageEnd(quester, controller);
+            verify(plugin.following).release(latest.get());
+            assertTrue(plugin.leases.snapshot().isEmpty());
+        }
+    }
+
+    @Test void removedObjectiveDataDuringNpcHandoffLeavesTheQuestWaiting() {
+        try (var bukkit = mockStatic(Bukkit.class); var citizens = mockStatic(CitizensAPI.class)) {
+            var registry = startWithNpc(bukkit, citizens);
+            NPC next = changeObjectiveNpc(bukkit, registry);
+            doAnswer(call -> {
+                when(controller.getData(quester, "npc", String.class)).thenReturn(null);
+                return null;
+            }).when(plugin.following).release(npc);
+            option.tick();
+            assertTrue(plugin.leases.snapshot().isEmpty());
+            verify(plugin.following, never()).follow(eq(next), any(), any());
+            NPC restored = changeObjectiveNpc(bukkit, registry);
+            option.tick();
+            verify(plugin.following).follow(eq(restored), eq(player), any());
+        }
+    }
+
     @Test void clearingNpcDuringStatusPublicationDoesNotRestartReleasedPursuit() {
         enableDialog(true);
         var registry = mock(NPCRegistry.class);
