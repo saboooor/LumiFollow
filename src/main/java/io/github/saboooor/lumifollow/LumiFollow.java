@@ -21,7 +21,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
     private final Map<NPC, FollowController> controllers = new IdentityHashMap<>();
     private final Map<NPC, NpcDialog> dialogs = new IdentityHashMap<>();
     private boolean closed;
-    private final Set<UUID> pendingTeleports = new HashSet<>();
+    private final Map<UUID, List<Runnable>> pendingTeleports = new HashMap<>();
 
     public LumiFollow(Plugin plugin) {
         this(plugin, (player, dialog) -> dialog.show(player));
@@ -122,17 +122,21 @@ public final class LumiFollow implements Listener, AutoCloseable {
     }
     @EventHandler public void onWorldChange(PlayerChangedWorldEvent event) { afterTeleport(event.getPlayer()); }
     private void afterTeleport(Player player) {
-        // One deferred recovery for teleport + world-change events in the same tick.
-        if (closed || pendingTeleports.contains(player.getUniqueId())) return;
+        if (closed) return;
         List<Runnable> recoveries = controllers.values().stream()
-                .filter(controller -> controller.follows(player) && controller.options().followTeleports() && !controller.isLeading())
+                .filter(controller -> controller.follows(player) && !controller.isLeading()
+                        && controller.options().followTeleports() && controller.options().teleportRecovery())
                 .map(controller -> controller.deferredRecovery(player)).toList();
         if (recoveries.isEmpty()) return;
-        pendingTeleports.add(player.getUniqueId());
-        plugin.getServer().getScheduler().runTask(plugin, () -> {
-            pendingTeleports.remove(player.getUniqueId());
-            if (!closed) recoveries.forEach(Runnable::run);
-        });
+        // Share one task for teleport and world-change events, but keep the newest set of escorts.
+        UUID id = player.getUniqueId();
+        if (!pendingTeleports.containsKey(id)) {
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                List<Runnable> latest = pendingTeleports.remove(id);
+                if (!closed && latest != null) latest.forEach(Runnable::run);
+            });
+        }
+        pendingTeleports.put(id, recoveries);
     }
     @EventHandler(ignoreCancelled = true)
     public void onChunkUnload(ChunkUnloadEvent event) {

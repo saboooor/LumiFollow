@@ -40,7 +40,8 @@ public final class FollowController implements AutoCloseable {
     public FollowOptions options() { return options; }
     public Player target() { return target; }
     public boolean isFollowing() { return target != null && !closed; }
-    boolean follows(Player player) { return target != null && target.getUniqueId().equals(player.getUniqueId()); }
+    // Citizens navigates to a live entity. A reconnect has the same UUID but a different entity.
+    boolean follows(Player player) { return target != null && target == player; }
     Runnable deferredRecovery(Player player) {
         NavigationSettings scheduledFor = settings;
         return () -> {

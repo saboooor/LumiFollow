@@ -356,6 +356,96 @@ class FollowControllerTest {
         }
     }
 
+    private Player reconnect() {
+        Player next = mock(Player.class);
+        UUID id = target.getUniqueId();
+        when(next.getUniqueId()).thenReturn(id);
+        when(next.isOnline()).thenReturn(true);
+        when(next.getWorld()).thenReturn(world);
+        when(next.getLocation()).thenReturn(new Location(world, 14, 64, 0));
+        when(target.isOnline()).thenReturn(false);
+        return next;
+    }
+
+    @Test void reconnectRebindsFollowingAndAnOldQuitCannotStopTheNewPlayer() {
+        try (var service = new LumiFollow(plugin)) {
+            var session = service.follow(npc, target, FollowOptions.defaults());
+            Player next = reconnect();
+            service.follow(npc, next, FollowOptions.defaults());
+            assertSame(next, session.target());
+            verify(navigator).setTarget(next, false);
+            var quit = mock(org.bukkit.event.player.PlayerQuitEvent.class);
+            when(quit.getPlayer()).thenReturn(target);
+            service.onQuit(quit);
+            assertSame(next, session.target());
+            when(quit.getPlayer()).thenReturn(next);
+            service.onQuit(quit);
+            assertFalse(session.isFollowing());
+        }
+    }
+
+    @Test void reconnectRebindsAnUnchangedLeadRoute() {
+        Location route = new Location(world, 70, 64, 0);
+        assertTrue(controller.lead(target, route, 20, 15));
+        Player next = reconnect();
+        assertTrue(controller.lead(next, route, 20, 15));
+        controller.tick();
+        assertSame(next, controller.target());
+        verify(navigator).setTarget(route);
+    }
+
+    private NPC secondNpc() {
+        NPC second = mock(NPC.class);
+        Player otherBody = mock(Player.class);
+        Navigator otherNavigator = mock(Navigator.class);
+        when(second.isSpawned()).thenReturn(true);
+        when(second.getEntity()).thenReturn(otherBody);
+        when(second.data()).thenReturn(mock(MetadataStore.class));
+        when(second.getNavigator()).thenReturn(otherNavigator);
+        when(otherNavigator.getDefaultParameters()).thenReturn(mock(NavigatorParameters.class, RETURNS_SELF));
+        when(otherBody.isValid()).thenReturn(true);
+        when(otherBody.getWorld()).thenReturn(world);
+        when(otherBody.getLocation()).thenReturn(new Location(world, -5, 64, 0));
+        return second;
+    }
+
+    @Test void coalescingKeepsBothNpcsFollowingAtTheMostRecentTeleport() {
+        try (var service = new LumiFollow(plugin); var safe = mockStatic(SafeLocations.class)) {
+            var change = mock(org.bukkit.event.player.PlayerChangedWorldEvent.class);
+            when(change.getPlayer()).thenReturn(target);
+            service.follow(npc, target, FollowOptions.defaults());
+            service.onWorldChange(change);
+            NPC second = secondNpc();
+            service.follow(second, target, FollowOptions.defaults());
+            service.onWorldChange(change);
+            var landing = new Location(world, 7, 64, 0);
+            safe.when(() -> SafeLocations.findNear(target.getLocation(), 4, 8)).thenReturn(landing);
+            var pending = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).runTask(eq(plugin), pending.capture());
+            pending.getValue().run();
+            verify(npc).teleport(eq(landing), any());
+            verify(second).teleport(eq(landing), any());
+        }
+    }
+
+    @Test void anotherTeleportAfterRetargetingUsesOnlyTheNewSession() {
+        try (var service = new LumiFollow(plugin); var safe = mockStatic(SafeLocations.class)) {
+            var change = mock(org.bukkit.event.player.PlayerChangedWorldEvent.class);
+            when(change.getPlayer()).thenReturn(target);
+            var session = service.follow(npc, target, FollowOptions.defaults());
+            service.onWorldChange(change);
+            session.stop();
+            session.follow(target);
+            service.onWorldChange(change);
+            var landing = new Location(world, 7, 64, 0);
+            safe.when(() -> SafeLocations.findNear(target.getLocation(), 4, 8)).thenReturn(landing);
+            var pending = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).runTask(eq(plugin), pending.capture());
+            pending.getValue().run();
+            verify(npc).teleport(eq(landing), any());
+        }
+    }
+
     @Test void repeatedFollowingDoesNotCreateDuplicateTasksAndStopCanResume() {
         assertTrue(controller.follow(target));
         assertTrue(controller.follow(target));

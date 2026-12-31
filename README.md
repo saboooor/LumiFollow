@@ -174,6 +174,11 @@ and waits if no safe landing exists. Cross-world movement is disabled for the qu
 by default. Disabling `follow-teleports` skips teleport-event recovery; distance recovery
 can still apply when `teleport-recovery` is enabled.
 
+If a player teleports several times in one tick, LumiFollow handles the last
+move once for each NPC following at that point. A stopped or replaced escort
+ignores recovery queued for its earlier run. Reconnecting players can resume
+the same route with their new player entity.
+
 The Java movement API remains available for other plugin authors: create one `LumiFollow`
 service per owning plugin, call `follow(npc, player, FollowOptions.defaults())`, then
 `release(npc)` on cleanup and `close()` on shutdown. All calls must run on the server main
