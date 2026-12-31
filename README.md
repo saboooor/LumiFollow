@@ -163,6 +163,12 @@ when the player sprints away. Bounded climbing assistance supports up to 6 block
 100 ticks by default. Door handling opens blocks directly; turn it off for NPCs that
 should leave doors alone. This does not add block breaking or arbitrary parkour.
 
+Escort settings are temporary. Each Citizens path receives its own movement settings,
+so autosaves between path updates keep the NPC's usual navigation defaults. Stopping,
+retargeting, or releasing an NPC restores its previous door and activation settings,
+including whether they were persistent. Settings already saved by an older version
+cannot be reconstructed automatically.
+
 Recovery searches only loaded chunks, respects the world border and teleport cancellation,
 and waits if no safe landing exists. Cross-world movement is disabled for the quest option
 by default. Disabling `follow-teleports` skips teleport-event recovery; distance recovery

@@ -6,6 +6,7 @@ import fr.skytasul.quests.api.quests.branches.QuestBranch;
 import fr.skytasul.quests.api.quests.branches.QuestBranchesManager;
 import fr.skytasul.quests.api.questers.Quester;
 import fr.skytasul.quests.api.stages.*;
+import io.github.saboooor.lumifollow.FollowController;
 import io.github.saboooor.lumifollow.NpcDialog;
 import net.citizensnpcs.api.CitizensAPI;
 import net.citizensnpcs.api.npc.NPC;
@@ -89,47 +90,65 @@ public final class EscortStage extends AbstractStage {
         Session session = sessions.remove(quester);
         if (session != null) release(session);
     }
+    private boolean owns(Session session, NPC npc) {
+        return npc != null && session.npc == npc && plugin.leases.owner(npc) == session;
+    }
+    private boolean current(Quester quester, Session session, EscortProfile route) {
+        return profile == route && sessions.get(quester) == session && getController().hasStarted(quester);
+    }
+    private boolean endForTransition(Quester quester, Session session, EscortProfile route, NPC npc) {
+        if (!current(quester, session, route) || !owns(session, npc)) return false;
+        ended(quester);
+        // Cancelling a Citizens path may unload this stage or start a replacement escort.
+        return plugin.stages.contains(this) && !sessions.containsKey(quester) && getController().hasStarted(quester);
+    }
     private void release(Session session) {
-        if (session.npc != null) {
-            boolean ownsLease = plugin.leases.release(session.npc, session);
-            if (ownsLease) plugin.following.release(session.npc);
-            if (session.cloned && plugin.leases.owner(session.npc) == null) {
-                // An admin may have released the lease just before the stage ended.
-                session.npc.destroy();
-            } else if (ownsLease && !session.cloned) {
-                returnNpcOnEnd(session);
-            }
-        }
+        NPC npc = session.npc;
+        if (npc == null) return;
+        Location origin = session.startLocation;
+        boolean cloned = session.cloned;
+        EscortProfile route = profile;
+        // Detach before calling Citizens. A callback can end this session or reassign the NPC.
         session.npc = null;
         session.startLocation = null;
         session.waiting = false;
         session.cloned = false;
+        boolean owned = plugin.leases.release(npc, session);
+        if (owned) plugin.following.release(npc);
+        if (plugin.leases.owner(npc) != null) return;
+        if (cloned) {
+            // An admin may have released the lease just before the stage ended.
+            npc.destroy();
+        } else if (owned) {
+            returnNpcOnEnd(npc, origin, route);
+        }
     }
-    private void returnNpcOnEnd(Session session) {
-        if (profile == null || profile.endPolicy() == EscortProfile.EndPolicy.STAY || !session.npc.isSpawned()) return;
+    private static void returnNpcOnEnd(NPC npc, Location origin, EscortProfile route) {
+        if (route == null || route.endPolicy() == EscortProfile.EndPolicy.STAY || !npc.isSpawned()) return;
         Location destination = null;
-        if (profile.endPolicy() == EscortProfile.EndPolicy.RETURN_HOME && profile.home() != null) {
-            destination = profile.home().toBukkitLocation();
+        if (route.endPolicy() == EscortProfile.EndPolicy.RETURN_HOME && route.home() != null) {
+            destination = route.home().toBukkitLocation();
         }
-        if (destination == null) {
-            destination = session.startLocation;
-        }
+        if (destination == null) destination = origin;
         if (destination != null && destination.getWorld() != null) {
-            session.npc.teleport(destination, TeleportCause.PLUGIN);
+            npc.teleport(destination, TeleportCause.PLUGIN);
         }
     }
     void stopAll() {
-        for (Session session : sessions.values()) release(session);
+        var stopped = List.copyOf(sessions.values());
         sessions.clear();
+        stopped.forEach(this::release);
     }
     void tick() {
         for (var entry : List.copyOf(sessions.entrySet())) {
             Quester quester = entry.getKey();
             Session session = entry.getValue();
+            if (sessions.get(quester) != session) continue;
             if (!getController().hasStarted(quester)) { ended(quester); continue; }
             Player player = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
             if (player == null || !player.isOnline() || player.isDead()) { release(session); continue; }
-            if (profile == null) {
+            EscortProfile route = profile;
+            if (route == null) {
                 if (!session.notified) {
                     player.sendMessage("§cThis escort is not configured yet (missing LumiFollow profile '"
                             + profileName + "'). Please contact an administrator.");
@@ -137,14 +156,13 @@ public final class EscortStage extends AbstractStage {
                 }
                 continue;
             }
-            if (session.npc != null && profile.failOnDeath() && isDeadOrDespawned(session.npc)) {
-                handleNpcDeath(quester, player);
+            if (route.failOnDeath() && owns(session, session.npc) && isDeadOrDespawned(session.npc)) {
+                handleNpcDeath(quester, session, route, player);
                 continue;
             }
-            NPC npc = acquireTargetNpc(quester, session);
-            if (sessions.get(quester) != session) continue;
+            NPC npc = acquireTargetNpc(quester, session, route);
             if (npc == null) {
-                if (!session.notified) {
+                if (current(quester, session, route) && !session.notified) {
                     String busyMsg = plugin.npcBusyMessage();
                     player.sendMessage(busyMsg != null ? busyMsg : DEFAULT_BUSY_MESSAGE);
                     session.notified = true;
@@ -152,41 +170,49 @@ public final class EscortStage extends AbstractStage {
                 continue;
             }
             session.notified = false;
-            if (profile.leadPlayer()) {
-                org.bukkit.World world = org.bukkit.Bukkit.getWorld(profile.world());
+            FollowController leader = null;
+            if (route.leadPlayer()) {
+                org.bukkit.World world = org.bukkit.Bukkit.getWorld(route.world());
                 if (world == null) {
                     session.waiting = false;
                     plugin.following.stop(npc);
                     continue;
                 }
-                var leader = plugin.following.lead(npc, player, new Location(world, profile.x(), profile.y(), profile.z()),
-                        profile.options(), profile.maxPlayerDistance(), profile.resumePlayerDistance());
-                if (leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
+                leader = plugin.following.lead(npc, player, new Location(world, route.x(), route.y(), route.z()),
+                        route.options(), route.maxPlayerDistance(), route.resumePlayerDistance());
             } else {
                 session.waiting = false;
-                plugin.following.follow(npc, player, profile.options());
+                plugin.following.follow(npc, player, route.options());
             }
-            if (profile.arrived(player.getLocation()) && profile.arrived(npc.getEntity().getLocation())
-                    && matchesRequirements(player, false)) {
-                ended(quester);
-                finishStage(quester);
-            }
+            // Movement and requirement checks can end, replace or reconfigure the active escort.
+            if (!current(quester, session, route) || !owns(session, npc) || !player.isOnline() || player.isDead()
+                    || !npc.isSpawned() || !(npc.getEntity() instanceof LivingEntity body) || !body.isValid() || body.isDead())
+                continue;
+            if (leader != null && leader.isLeading()) updateWaiting(session, player, leader.isWaiting());
+            if (!route.arrived(player.getLocation()) || !route.arrived(body.getLocation())
+                    || !matchesRequirements(player, false)) continue;
+            if (endForTransition(quester, session, route, npc)) finishStage(quester);
         }
     }
-    private NPC acquireTargetNpc(Quester quester, Session session) {
+    private NPC acquireTargetNpc(Quester quester, Session session, EscortProfile route) {
         if (session.cloned) {
-            if (profile.cloneNpc() && session.npc.isSpawned())
+            if (route.cloneNpc() && session.npc.isSpawned())
                 return plugin.leases.acquire(session.npc, session) ? session.npc : null;
             release(session);
+            if (!current(quester, session, route)) return null;
         }
-        NPC existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
+        NPC existing = CitizensAPI.getNPCRegistry().getById(route.npcId());
         if (existing == null || !existing.isSpawned()) {
             plugin.retryConfiguredNpcs();
-            existing = CitizensAPI.getNPCRegistry().getById(profile.npcId());
+            if (!current(quester, session, route)) return null;
+            existing = CitizensAPI.getNPCRegistry().getById(route.npcId());
         }
-        if (session.npc != null && (profile.cloneNpc() || session.npc != existing)) release(session);
-        if (existing == null || sessions.get(quester) != session) return null;
-        if (!profile.cloneNpc()) {
+        if (session.npc != null && (route.cloneNpc() || !owns(session, existing))) {
+            release(session);
+            if (!current(quester, session, route)) return null;
+        }
+        if (existing == null) return null;
+        if (!route.cloneNpc()) {
             if (!existing.isSpawned() || !plugin.leases.acquire(existing, session)) return null;
             if (session.npc == null) session.startLocation = snapshotLocation(existing);
             session.npc = existing;
@@ -196,12 +222,13 @@ public final class EscortStage extends AbstractStage {
         if (cloned == null) return null;
         // Citizens registers the clone immediately. Clone and spawn events can end the stage.
         try {
+            if (!current(quester, session, route)) return null;
             if (!cloned.isSpawned()) {
-                Location spawnLoc = profile.home() != null ? profile.home().toBukkitLocation() : null;
+                Location spawnLoc = route.home() != null ? route.home().toBukkitLocation() : null;
                 if (spawnLoc == null) spawnLoc = snapshotLocation(existing);
                 if (spawnLoc == null || !cloned.spawn(spawnLoc)) return null;
             }
-            if (!cloned.isSpawned() || sessions.get(quester) != session || !plugin.leases.acquire(cloned, session))
+            if (!cloned.isSpawned() || !current(quester, session, route) || !plugin.leases.acquire(cloned, session))
                 return null;
             session.npc = cloned;
             session.cloned = true;
@@ -230,15 +257,16 @@ public final class EscortStage extends AbstractStage {
         player.sendMessage(message.replace("{npc}", name == null || name.isBlank() ? "NPC " + profile.npcId() : name)
                 .replace("{resume_distance}", Double.toString(profile.resumePlayerDistance())));
     }
-    private void handleNpcDeath(Quester quester, Player player) {
+    private void handleNpcDeath(Quester quester, Session session, EscortProfile route, Player player) {
+        NPC npc = session.npc;
         String diedMsg = plugin.npcDiedMessage();
         player.sendMessage(diedMsg != null ? diedMsg : DEFAULT_DIED_MESSAGE);
-        ended(quester);
+        if (!endForTransition(quester, session, route, npc)) return;
         QuestBranch currentBranch = getController().getBranch();
         if (currentBranch == null) return;
-        if (profile.failureBranch() >= 0 && currentBranch.getManager() != null) {
+        if (route.failureBranch() >= 0 && currentBranch.getManager() != null) {
             QuestBranchesManager manager = currentBranch.getManager();
-            QuestBranch targetBranch = manager.getBranch(profile.failureBranch());
+            QuestBranch targetBranch = manager.getBranch(route.failureBranch());
             if (targetBranch != null && !targetBranch.getRegularStages().isEmpty()) {
                 targetBranch.setPlayerStage(quester, targetBranch.getRegularStage(0));
                 return;
@@ -267,7 +295,7 @@ public final class EscortStage extends AbstractStage {
             Session session = entry.getValue();
             if (!getController().hasStarted(quester)) continue;
             NPC npc = session.npc;
-            if (npc == null || !npc.equals(clicked)) continue;
+            if (npc != clicked || !owns(session, npc)) continue;
             Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
             if (owner == null || !(owner.equals(clicker) || Objects.equals(owner.getUniqueId(), clicker.getUniqueId()))) {
                 matchedOtherQuester = true;
@@ -301,7 +329,8 @@ public final class EscortStage extends AbstractStage {
             Session session = entry.getValue();
             if (!getController().hasStarted(quester)) continue;
             Player owner = quester instanceof PlayerQuester personal ? personal.getPlayer().orElse(null) : null;
-            if (owner != null && (owner.equals(player) || Objects.equals(owner.getUniqueId(), player.getUniqueId())) && session.npc != null) {
+            if (owner != null && (owner.equals(player) || Objects.equals(owner.getUniqueId(), player.getUniqueId()))
+                    && owns(session, session.npc) && session.npc.isSpawned()) {
                 showDialog(player, quester, session.npc, dialog);
                 return true;
             }

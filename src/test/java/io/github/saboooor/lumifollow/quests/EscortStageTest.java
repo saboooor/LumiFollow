@@ -47,6 +47,7 @@ class EscortStageTest {
         npc = mock(NPC.class);
         when(npc.isSpawned()).thenReturn(true);
         Player npcEntity = mock(Player.class);
+        when(npcEntity.isValid()).thenReturn(true);
         Location npcLocation = mock(Location.class);
         when(npcLocation.getWorld()).thenReturn(world);
         when(npcLocation.getX()).thenReturn(10d);
@@ -55,6 +56,289 @@ class EscortStageTest {
         when(npc.getEntity()).thenReturn(npcEntity);
         when(npcEntity.getLocation()).thenReturn(npcLocation);
     }
+    private org.mockito.MockedStatic<CitizensAPI> registryWithGuide() {
+        var registry = mock(NPCRegistry.class);
+        when(registry.getById(7)).thenReturn(npc);
+        var citizens = mockStatic(CitizensAPI.class);
+        citizens.when(CitizensAPI::getNPCRegistry).thenReturn(registry);
+        return citizens;
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"end", "restart", "release", "reassign", "inactive"})
+    void navigationCallbacksCannotFinishACancelledOrReplacedEscort(String action) {
+        Location arrival = npcEntityLocation();
+        when(player.getLocation()).thenReturn(arrival);
+        Object otherOwner = new Object();
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            when(plugin.following.follow(npc, player, profile.options())).thenAnswer(call -> {
+                switch (action) {
+                    case "end" -> stage.ended(quester);
+                    case "restart" -> { stage.ended(quester); stage.started(quester); }
+                    case "release" -> leases.forceRelease(npc);
+                    case "reassign" -> { leases.forceRelease(npc); assertTrue(leases.acquire(npc, otherOwner)); }
+                    case "inactive" -> when(controller.hasStarted(quester)).thenReturn(false);
+                }
+                return null;
+            }).thenReturn(null);
+            stage.tick();
+            verify(controller, never()).finishStage(quester);
+            if (action.equals("reassign")) {
+                assertSame(otherOwner, leases.owner(npc));
+                assertTrue(leases.release(npc, otherOwner));
+            }
+            stage.tick();
+            boolean retried = !action.equals("end") && !action.equals("inactive");
+            verify(controller, times(retried ? 1 : 0)).finishStage(quester);
+            assertEquals(0, stage.activeSessionCount());
+            assertNull(leases.owner(npc));
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(booleans = {false, true})
+    void unloadingOrRestartingWhileReleasingAtArrivalPreventsStaleCompletion(boolean unload) {
+        Location arrival = npcEntityLocation();
+        when(player.getLocation()).thenReturn(arrival);
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            doAnswer(call -> {
+                if (unload) stage.unload();
+                else stage.started(quester);
+                return null;
+            }).doNothing().when(plugin.following).release(npc);
+            stage.tick();
+            verify(controller, never()).finishStage(quester);
+            assertEquals(unload ? 0 : 1, stage.activeSessionCount());
+            stage.tick();
+            verify(controller, times(unload ? 0 : 1)).finishStage(quester);
+            assertEquals(0, stage.activeSessionCount());
+        }
+    }
+
+    @Test void anNpcClaimedDuringReleaseIsNotTeleportedAwayFromItsNextOwner() {
+        var origin = new Location(mock(World.class), 1, 64, 0);
+        when(npcEntityLocation().clone()).thenReturn(origin);
+        when(plugin.profile("route")).thenReturn(new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.RETURN_TO_START, null, false, false, -1));
+        var otherOwner = new Object();
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            doAnswer(call -> { assertTrue(leases.acquire(npc, otherOwner)); return null; })
+                    .when(plugin.following).release(npc);
+            stage.ended(quester);
+            assertSame(otherOwner, leases.owner(npc));
+            verify(npc, never()).teleport(any(), any());
+        }
+    }
+
+    @Test void losingTheLeaseStopsOldDialogDispatchAndDeathHandling() {
+        var route = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, true, -1, false, 10, 7, NpcDialog.cartelEnforcer());
+        when(plugin.profile("route")).thenReturn(route);
+        var entity = (Player) npc.getEntity();
+        var world = player.getLocation().getWorld();
+        when(player.getUniqueId()).thenReturn(UUID.randomUUID());
+        when(player.getWorld()).thenReturn(world);
+        when(entity.isValid()).thenReturn(true);
+        when(entity.getWorld()).thenReturn(world);
+        when(entity.hasLineOfSight(player)).thenReturn(true);
+        var quest = controller.getBranch().getQuest();
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            assertTrue(stage.openDialog(player));
+            assertTrue(leases.forceRelease(npc));
+            var otherOwner = new Object();
+            assertTrue(leases.acquire(npc, otherOwner));
+            assertAll(
+                    () -> assertFalse(stage.handleClick(player, npc)),
+                    () -> assertFalse(stage.handleClick(mock(Player.class), npc)),
+                    () -> assertFalse(stage.openDialog(player)),
+                    () -> {
+                        when(entity.isDead()).thenReturn(true);
+                        stage.tick();
+                        verify(quest, never()).cancelQuester(quester);
+                        assertEquals(1, stage.activeSessionCount());
+                    });
+            assertSame(otherOwner, leases.owner(npc));
+            verify(plugin, times(1)).showDialog(eq(player), any());
+        }
+    }
+
+    @Test void despawnDuringNavigationCannotCompleteOrAbortOtherEscorts() {
+        var route = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, true, -1);
+        when(plugin.profile("route")).thenReturn(route);
+        var quest = controller.getBranch().getQuest();
+        var arrival = npcEntityLocation();
+        when(player.getLocation()).thenReturn(arrival);
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            when(plugin.following.follow(npc, player, profile.options())).thenAnswer(call -> {
+                when(npc.isSpawned()).thenReturn(false);
+                when(npc.getEntity()).thenReturn(null);
+                return null;
+            });
+            stage.tick();
+            stage.tick();
+            verify(quest).cancelQuester(quester);
+            verify(controller, never()).finishStage(quester);
+            assertNull(leases.owner(npc));
+        }
+    }
+
+    @Test void profileChangeWhileCloningCannotAttachAnOldCloneToTheNewRoute() {
+        var clone = mock(NPC.class);
+        when(clone.isSpawned()).thenReturn(true);
+        var body = npc.getEntity();
+        when(clone.getEntity()).thenReturn(body);
+        try (var citizens = registryWithGuide()) {
+            var stage = cloneStage();
+            when(plugin.profile("route")).thenReturn(profile);
+            when(npc.clone()).thenAnswer(call -> { assertTrue(stage.reloadProfile()); return clone; });
+            stage.tick();
+            verify(clone).destroy();
+            verifyNoInteractions(plugin.following);
+            assertTrue(leases.snapshot().isEmpty());
+            stage.tick();
+            verify(plugin.following).follow(npc, player, profile.options());
+        }
+    }
+
+    @Test void endingDuringLeadSetupCannotSendAStaleWaitingMessage() {
+        var route = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, false, -1, true, 10, 7);
+        when(plugin.profile("route")).thenReturn(route);
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("messages.lead-waiting", "Catch up with {npc}.");
+        when(plugin.getConfig()).thenReturn(config);
+        var leader = mock(FollowController.class);
+        when(leader.isLeading()).thenReturn(true);
+        when(leader.isWaiting()).thenReturn(true);
+        World world = player.getLocation().getWorld();
+        try (var citizens = registryWithGuide(); var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            when(plugin.following.lead(eq(npc), eq(player), any(), eq(route.options()), eq(10d), eq(7d)))
+                    .thenAnswer(call -> { stage.ended(quester); return leader; });
+            stage.tick();
+            verify(player, never()).sendMessage(anyString());
+            assertNull(leases.owner(npc));
+        }
+    }
+
+    @Test void aFreshLeaseAfterAdminReleaseUsesTheNewOrigin() {
+        when(npc.getId()).thenReturn(7);
+        when(plugin.releaseNpcLease(7)).thenCallRealMethod();
+        var world = player.getLocation().getWorld();
+        var first = new Location(world, 1, 64, 0);
+        var next = new Location(world, 20, 64, 0);
+        when(npcEntityLocation().clone()).thenReturn(first, next);
+        when(plugin.profile("route")).thenReturn(new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.RETURN_TO_START, null, false, false, -1));
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            assertTrue(plugin.releaseNpcLease(7));
+            stage.tick();
+            stage.ended(quester);
+            verify(npc).teleport(eq(next), any());
+            verify(npc, never()).teleport(eq(first), any());
+        }
+    }
+
+    @Test void aDeathCallbackCannotCancelTheReplacementEscort() {
+        when(plugin.profile("route")).thenReturn(new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, true, -1));
+        var quest = controller.getBranch().getQuest();
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            when(npc.isSpawned()).thenReturn(false);
+            doAnswer(call -> { stage.started(quester); return null; }).when(plugin.following).release(npc);
+            stage.tick();
+            verify(quest, never()).cancelQuester(quester);
+            assertEquals(1, stage.activeSessionCount());
+            assertNull(leases.owner(npc));
+        }
+    }
+
+    @Test void stoppingSeveralClonesSurvivesNestedStageEndEvents() {
+        var other = mock(PlayerQuester.class);
+        var secondPlayer = mock(Player.class);
+        when(other.getPlayer()).thenReturn(Optional.of(secondPlayer));
+        when(secondPlayer.isOnline()).thenReturn(true);
+        var location = player.getLocation();
+        when(secondPlayer.getLocation()).thenReturn(location);
+        when(controller.hasStarted(other)).thenReturn(true);
+        var first = mock(NPC.class);
+        var second = mock(NPC.class);
+        var body = npc.getEntity();
+        for (var clone : List.of(first, second)) {
+            when(clone.isSpawned()).thenReturn(true);
+            when(clone.getEntity()).thenReturn(body);
+        }
+        when(npc.clone()).thenReturn(first, second);
+        try (var citizens = registryWithGuide()) {
+            var stage = cloneStage();
+            stage.started(other);
+            stage.tick();
+            assertEquals(2, leases.snapshot().size());
+            doAnswer(call -> { stage.ended(quester); stage.ended(other); return null; })
+                    .when(plugin.following).release(any(NPC.class));
+            stage.stopAll();
+            assertEquals(0, stage.activeSessionCount());
+            assertTrue(leases.snapshot().isEmpty());
+            verify(first).destroy();
+            verify(second).destroy();
+            verify(npc, never()).destroy();
+        }
+    }
+
+    @Test void becomingUnconfiguredDuringSpawnRetryWaitsForTheNextProfile() {
+        when(npc.isSpawned()).thenReturn(false);
+        when(plugin.profile("route")).thenReturn(profile)
+                .thenThrow(new IllegalArgumentException("Missing route")).thenReturn(profile);
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            doAnswer(call -> { assertFalse(stage.reloadProfile()); return null; }).when(plugin).retryConfiguredNpcs();
+            stage.tick();
+            verifyNoInteractions(plugin.following);
+            assertTrue(leases.snapshot().isEmpty());
+            when(npc.isSpawned()).thenReturn(true);
+            assertTrue(stage.reloadProfile());
+            stage.tick();
+            verify(plugin.following).follow(npc, player, profile.options());
+        }
+    }
+
+    @Test void anInvalidEntityAtTheDestinationCannotCompleteTheEscort() {
+        var arrival = npcEntityLocation();
+        when(player.getLocation()).thenReturn(arrival);
+        when(npc.getEntity().isValid()).thenReturn(false);
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            verify(controller, never()).finishStage(quester);
+            when(npc.getEntity().isValid()).thenReturn(true);
+            stage.tick();
+            verify(controller).finishStage(quester);
+        }
+    }
+
     @Test void followsOnlyDuringStageAndCancellationReleasesNpc() {
         var registry = mock(NPCRegistry.class);
         when(registry.getById(7)).thenReturn(npc);

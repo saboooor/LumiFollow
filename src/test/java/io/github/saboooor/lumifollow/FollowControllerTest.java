@@ -2,6 +2,8 @@ package io.github.saboooor.lumifollow;
 
 import net.citizensnpcs.api.ai.*;
 import net.citizensnpcs.api.npc.*;
+import net.citizensnpcs.api.astar.pathfinder.DoorExaminer;
+import net.citizensnpcs.api.util.MemoryDataKey;
 import org.bukkit.*;
 import org.bukkit.entity.Player;
 import org.bukkit.plugin.Plugin;
@@ -10,6 +12,8 @@ import org.bukkit.scheduler.*;
 import org.junit.jupiter.api.*;
 import org.mockito.MockedStatic;
 import java.util.UUID;
+import static net.citizensnpcs.api.npc.NPC.Metadata.ACTIVATION_RANGE;
+import static net.citizensnpcs.api.npc.NPC.Metadata.PATHFINDER_OPEN_DOORS;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
@@ -54,6 +58,182 @@ class FollowControllerTest {
         when(target.getLocation()).thenReturn(new Location(world, 10, 64, 0));
         controller = new FollowController(plugin, npc, FollowOptions.defaults());
     }
+
+    private MetadataStore useCitizensSettings() {
+        var data = new SimpleMetadataStore();
+        when(npc.data()).thenReturn(data);
+        parameters = new NavigatorParameters().range(24).speedModifier(0.75F)
+                .distanceMargin(0.5).useNewPathfinder(false).updatePathRate(17).stationaryTicks(40);
+        when(navigator.getDefaultParameters()).thenReturn(parameters);
+        when(navigator.getLocalParameters()).thenReturn(parameters);
+        return data;
+    }
+
+    private void assertOriginalNavigation() {
+        assertEquals(24, parameters.range());
+        assertEquals(0.75F, parameters.speedModifier());
+        assertEquals(0.5, parameters.distanceMargin());
+        assertFalse(parameters.useNewPathfinder());
+        assertEquals(17, parameters.updatePathRate());
+        assertEquals(40, parameters.stationaryTicks());
+        assertEquals(0, parameters.examiners().length);
+    }
+
+    @Test void escortUsesCitizensMetadataWithoutSavingOverridesOrAddingDefaultExaminers() {
+        var data = useCitizensSettings();
+        data.setPersistent(PATHFINDER_OPEN_DOORS, false);
+        data.set(ACTIVATION_RANGE, 17);
+        var path = new java.util.concurrent.atomic.AtomicReference<NavigatorParameters>();
+        doAnswer(call -> { path.set(parameters.clone()); return null; }).when(navigator).setTarget(target, false);
+        assertTrue(controller.follow(target));
+
+        assertEquals(Boolean.TRUE, data.get(PATHFINDER_OPEN_DOORS));
+        assertEquals(Integer.valueOf(64), data.get(ACTIVATION_RANGE));
+        assertOriginalNavigation();
+        assertEquals(64, path.get().range());
+        assertEquals(1.15F, path.get().speedModifier());
+        assertTrue(path.get().useNewPathfinder());
+        assertEquals(10, path.get().updatePathRate());
+        assertEquals(20, path.get().stationaryTicks());
+        assertNotNull(path.get().stuckAction());
+        var saved = new MemoryDataKey();
+        data.saveTo(saved);
+        assertFalse(saved.keyExists(PATHFINDER_OPEN_DOORS.getKey()));
+        assertFalse(saved.keyExists(ACTIVATION_RANGE.getKey()));
+
+        controller.stop();
+        assertOriginalNavigation();
+        assertEquals(Boolean.FALSE, data.get(PATHFINDER_OPEN_DOORS));
+        assertEquals(Integer.valueOf(17), data.get(ACTIVATION_RANGE));
+        data.saveTo(saved);
+        assertEquals(Boolean.FALSE, saved.getRaw(PATHFINDER_OPEN_DOORS.getKey()));
+        assertFalse(saved.keyExists(ACTIVATION_RANGE.getKey()));
+    }
+
+    @Test void leadDoesNotLeaveSettingsOnAnUnconfiguredNpcOrReplaceItsExaminers() {
+        var data = useCitizensSettings();
+        var customExaminer = new DoorExaminer();
+        parameters.examiner(customExaminer);
+        controller = new FollowController(plugin, npc, FollowOptions.defaults().withDoors(false));
+        assertTrue(controller.lead(target, new Location(world, 30, 64, 0), 10, 7));
+        assertEquals(Boolean.FALSE, data.get(PATHFINDER_OPEN_DOORS));
+        controller.close();
+        assertEquals(0, data.size());
+        assertArrayEquals(new Object[]{customExaminer}, parameters.examiners());
+        assertEquals(24, parameters.range());
+    }
+
+    @Test void leadBuildsEveryPathFromTheCurrentDefaultsAndRestoresInFlightEdits() {
+        var data = useCitizensSettings();
+        data.setPersistent(PATHFINDER_OPEN_DOORS, true);
+        var destination = new Location(world, 30, 64, 0);
+        var paths = new java.util.ArrayList<NavigatorParameters>();
+        doAnswer(call -> {
+            paths.add(parameters.clone());
+            parameters.range(32);
+            return null;
+        }).when(navigator).setTarget(destination);
+        assertTrue(controller.lead(target, destination, 12, 7));
+        controller.tick();
+        assertEquals(32, parameters.range());
+        assertEquals(40, parameters.stationaryTicks());
+        controller.tick();
+        assertEquals(2, paths.size());
+        for (var path : paths) {
+            assertEquals(64, path.range());
+            assertEquals(20, path.stationaryTicks());
+            assertFalse(path.stuckAction().run(npc, navigator));
+        }
+        controller.stop();
+        assertEquals(32, parameters.range());
+        assertFalse(data.has(ACTIVATION_RANGE));
+        var saved = new MemoryDataKey();
+        data.saveTo(saved);
+        assertEquals(Boolean.TRUE, saved.getRaw(PATHFINDER_OPEN_DOORS.getKey()));
+    }
+
+    @Test void stoppingPreservesLaterPluginEditsToIndividualSettings() {
+        var data = useCitizensSettings();
+        data.setPersistent(ACTIVATION_RANGE, 80);
+        controller.follow(target);
+        parameters.range(110).speedModifier(0.9F).updatePathRate(3);
+        data.setPersistent(ACTIVATION_RANGE, 140);
+        data.setPersistent(PATHFINDER_OPEN_DOORS, false);
+        controller.stop();
+        assertEquals(110, parameters.range());
+        assertEquals(0.9F, parameters.speedModifier());
+        assertEquals(3, parameters.updatePathRate());
+        assertEquals(40, parameters.stationaryTicks());
+        assertEquals(Integer.valueOf(140), data.get(ACTIVATION_RANGE));
+        assertEquals(Boolean.FALSE, data.get(PATHFINDER_OPEN_DOORS));
+    }
+
+    @Test void sprintAndRetriesChangeOnlyTheCurrentPath() {
+        useCitizensSettings();
+        controller = new FollowController(plugin, npc,
+                FollowOptions.defaults().withClimbing(false, 6, 100).withDoors(false));
+        var paths = new java.util.ArrayList<NavigatorParameters>();
+        doAnswer(call -> { paths.add(parameters.clone()); return null; }).when(navigator).setTarget(target, false);
+        assertTrue(controller.follow(target));
+        when(navigator.isNavigating()).thenReturn(true);
+        when(navigator.getLocalParameters()).thenReturn(paths.getFirst());
+        when(target.isSprinting()).thenReturn(true);
+        when(target.getLocation()).thenReturn(new Location(world, 12, 64, 0));
+        controller.tick();
+        assertEquals(1.5F, paths.getFirst().speedModifier());
+        assertOriginalNavigation();
+
+        parameters.range(105);
+        when(navigator.isNavigating()).thenReturn(false);
+        for (int i = 0; i < 10; i++) controller.tick();
+        assertEquals(2, paths.size());
+        assertEquals(64, paths.getLast().range());
+        assertEquals(1.15F, paths.getLast().speedModifier());
+        assertEquals(105, parameters.range());
+        controller.stop();
+        assertEquals(105, parameters.range());
+    }
+
+    @Test void synchronousReleaseRestoresSettingsBeforeTheNpcCanBeReused() {
+        var data = useCitizensSettings();
+        var original = mock(StuckAction.class);
+        parameters.stuckAction(original);
+        doAnswer(call -> {
+            assertEquals(64, parameters.range());
+            controller.close();
+            assertOriginalNavigation();
+            assertSame(original, parameters.stuckAction());
+            assertEquals(0, data.size());
+            parameters.range(64);
+            return null;
+        }).when(navigator).setTarget(target, false);
+        assertFalse(controller.follow(target));
+        assertEquals(64, parameters.range());
+    }
+
+    @Test void failedSchedulingCannotLeaveAnyNavigationSettingsBehind() {
+        var data = useCitizensSettings();
+        when(scheduler.runTaskTimer(eq(plugin), any(Runnable.class), eq(1L), eq(1L)))
+                .thenThrow(new IllegalStateException("disabled"));
+        assertThrows(IllegalStateException.class, () -> controller.follow(target));
+        assertFalse(controller.isFollowing());
+        assertOriginalNavigation();
+        assertEquals(0, data.size());
+    }
+
+    @Test void navigationFailureRestoresSettingsAndOriginalPersistence() {
+        var data = useCitizensSettings();
+        data.setPersistent(ACTIVATION_RANGE, 81);
+        doThrow(new IllegalStateException("despawned")).when(navigator).setTarget(target, false);
+        assertThrows(IllegalStateException.class, () -> controller.follow(target));
+        assertOriginalNavigation();
+        assertFalse(data.has(PATHFINDER_OPEN_DOORS));
+        var saved = new MemoryDataKey();
+        data.saveTo(saved);
+        assertEquals(81, saved.getRaw(ACTIVATION_RANGE.getKey()));
+        verify(task).cancel();
+    }
+
     @Test void leadingWaitsAndResumesOnlyAfterPlayerCatchesUp() {
         Location destination = new Location(world, 30, 64, 0);
         assertTrue(controller.lead(target, destination, 10, 7));
@@ -292,6 +472,44 @@ class FollowControllerTest {
         }
         service.close();
     }
+    @Test void aCancelledPathCannotRecoverForAReplacementSession() {
+        useCitizensSettings();
+        var paths = new java.util.ArrayList<NavigatorParameters>();
+        doAnswer(call -> { paths.add(parameters.clone()); return null; }).when(navigator).setTarget(target, false);
+        assertTrue(controller.follow(target));
+        Runnable deferred = controller.deferredRecovery(target);
+        controller.stop();
+        assertTrue(controller.follow(target));
+        try (var safe = mockStatic(SafeLocations.class)) {
+            assertFalse(paths.getFirst().stuckAction().run(npc, navigator));
+            deferred.run();
+            safe.verifyNoInteractions();
+            assertFalse(paths.getLast().stuckAction().run(npc, navigator));
+            safe.verify(() -> SafeLocations.findNear(target.getLocation(), 4, 8));
+        }
+    }
+
+    @Test void cancellationReleasingTheNpcPreventsTheOldRecoveryFromMovingIt() {
+        var data = useCitizensSettings();
+        assertTrue(controller.follow(target));
+        doAnswer(call -> { controller.close(); return null; }).when(navigator).cancelNavigation();
+        assertFalse(controller.teleport(new Location(world, 6, 64, 0)));
+        verify(npc, never()).teleport(any(), any());
+        assertEquals(0, data.size());
+        assertOriginalNavigation();
+    }
+
+    @Test void explicitPersistentEditsSurviveEvenWhenTheyMatchTheTemporaryValue() {
+        var data = useCitizensSettings();
+        assertTrue(controller.follow(target));
+        data.setPersistent(ACTIVATION_RANGE, 64);
+        controller.stop();
+        var saved = new MemoryDataKey();
+        data.saveTo(saved);
+        assertEquals(64, saved.getRaw(ACTIVATION_RANGE.getKey()));
+        assertFalse(data.has(PATHFINDER_OPEN_DOORS));
+    }
+
     @Test void successfulRecoveryResetsMotionAndResumesNavigation() {
         controller.follow(target);
         Location landing = new Location(world, 6, 64, 0);
