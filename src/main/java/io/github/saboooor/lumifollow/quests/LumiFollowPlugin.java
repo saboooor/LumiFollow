@@ -324,22 +324,19 @@ public final class LumiFollowPlugin extends JavaPlugin implements Listener {
         return new Location(world, locSec.getDouble("x"), locSec.getDouble("y"), locSec.getDouble("z"));
     }
     boolean releaseNpcLease(int npcId) {
-        for (NPC npc : List.copyOf(leases.snapshot().keySet())) {
-            if (npc.getId() == npcId) {
-                leases.forceRelease(npc);
-                if (following != null) following.release(npc);
-                return true;
-            }
+        for (var entry : leases.snapshot().entrySet()) {
+            NPC npc = entry.getKey();
+            if (npc.getId() == npcId) return leases.releaseAndStop(this, npc, entry.getValue());
         }
         return false;
     }
     int releaseAllLeases() {
-        Set<NPC> leased = new HashSet<>(leases.snapshot().keySet());
-        leases.clear();
-        if (following != null) {
-            for (NPC npc : leased) following.release(npc);
+        int released = 0;
+        // Releasing an earlier NPC can synchronously assign another one to a new owner.
+        for (var entry : leases.snapshot().entrySet()) {
+            if (leases.releaseAndStop(this, entry.getKey(), entry.getValue())) released++;
         }
-        return leased.size();
+        return released;
     }
     String npcBusyMessage() {
         return getConfig().getString("messages.npc-busy", EscortStage.DEFAULT_BUSY_MESSAGE);

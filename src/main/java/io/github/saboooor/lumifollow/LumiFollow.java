@@ -109,9 +109,17 @@ public final class LumiFollow implements Listener, AutoCloseable {
     public Map<NPC, FollowController> controllers() {
         return Collections.unmodifiableMap(new IdentityHashMap<>(controllers));
     }
+    // A failed Citizens callback on one NPC must not skip the rest of the event.
+    private void dispatch(String action, Runnable work) {
+        try {
+            work.run();
+        } catch (RuntimeException failure) {
+            plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not " + action + " an escort NPC.", failure);
+        }
+    }
     private void stopTarget(Player player) {
         for (FollowController controller : List.copyOf(controllers.values())) {
-            if (controller.follows(player)) controller.stop();
+            if (controller.follows(player)) dispatch("stop", controller::stop);
         }
     }
     @EventHandler public void onQuit(PlayerQuitEvent event) { stopTarget(event.getPlayer()); }
@@ -133,7 +141,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
         if (!pendingTeleports.containsKey(id)) {
             plugin.getServer().getScheduler().runTask(plugin, () -> {
                 List<Runnable> latest = pendingTeleports.remove(id);
-                if (!closed && latest != null) latest.forEach(Runnable::run);
+                if (!closed && latest != null) latest.forEach(recovery -> dispatch("recover", recovery));
             });
         }
         pendingTeleports.put(id, recoveries);
@@ -141,7 +149,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
     @EventHandler(ignoreCancelled = true)
     public void onChunkUnload(ChunkUnloadEvent event) {
         for (FollowController controller : List.copyOf(controllers.values())) {
-            controller.onChunkUnload(event);
+            dispatch("unload", () -> controller.onChunkUnload(event));
         }
     }
     @EventHandler public void onDisable(PluginDisableEvent event) {
@@ -150,7 +158,7 @@ public final class LumiFollow implements Listener, AutoCloseable {
     @Override public void close() {
         if (closed) return;
         closed = true;
-        List.copyOf(controllers.values()).forEach(FollowController::close);
+        for (FollowController controller : List.copyOf(controllers.values())) dispatch("release", controller::close);
         controllers.clear();
         dialogs.clear();
         pendingTeleports.clear();

@@ -312,7 +312,11 @@ class EscortStageTest {
         }
     }
 
-    @Test void stoppingSeveralClonesSurvivesNestedStageEndEvents() {
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"none", "navigator", "destroy"})
+    void stoppingSeveralClonesSurvivesNestedStageEndEvents(String failurePoint) {
+        var failure = new IllegalStateException("Citizens cleanup failed");
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
         var other = mock(PlayerQuester.class);
         var secondPlayer = mock(Player.class);
         when(other.getPlayer()).thenReturn(Optional.of(secondPlayer));
@@ -333,7 +337,13 @@ class EscortStageTest {
             stage.started(other);
             stage.tick();
             assertEquals(2, leases.snapshot().size());
-            doAnswer(call -> { stage.ended(quester); stage.ended(other); return null; })
+            if (failurePoint.equals("destroy")) doThrow(failure).when(first).destroy();
+            doAnswer(call -> {
+                stage.ended(quester);
+                stage.ended(other);
+                if (failurePoint.equals("navigator") && call.getArgument(0) == first) throw failure;
+                return null;
+            })
                     .when(plugin.following).release(any(NPC.class));
             stage.stopAll();
             assertEquals(0, stage.activeSessionCount());
@@ -341,6 +351,7 @@ class EscortStageTest {
             verify(first).destroy();
             verify(second).destroy();
             verify(npc, never()).destroy();
+            if (!failurePoint.equals("none")) verify(plugin.getLogger()).log(any(), anyString(), same(failure));
         }
     }
 

@@ -193,7 +193,7 @@ public final class FollowStageOption<T extends AbstractStage> extends StageOptio
         session.npc = null;
         session.solicitation = null;
         session.published = null;
-        if (npc != null && plugin.leases.release(npc, session)) plugin.following.release(npc);
+        if (npc != null) plugin.leases.releaseAndStop(plugin, npc, session);
     }
     void stopAll() {
         plugin.activeFollowOptions.remove(this);

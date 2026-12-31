@@ -111,6 +111,23 @@ class LumiFollowCommandTest {
         verify(first, never()).getEntity();
     }
 
+    @Test void releaseAllDoesNotStopANewAssignmentCreatedByACancellationCallback() {
+        NPC first = mock(NPC.class), second = mock(NPC.class);
+        leases.acquire(first, new Object());
+        leases.acquire(second, new Object());
+        Object nextOwner = new Object();
+        doAnswer(call -> {
+            NPC reassigned = call.getArgument(0) == first ? second : first;
+            leases.forceRelease(reassigned);
+            assertTrue(leases.acquire(reassigned, nextOwner));
+            return null;
+        }).when(plugin.following).release(any());
+        assertEquals(1, plugin.releaseAllLeases());
+        verify(plugin.following).release(any());
+        assertEquals(1, leases.snapshot().size());
+        assertSame(nextOwner, leases.snapshot().values().iterator().next());
+    }
+
     @Test void releaseFreesSpecificOrAllNpcLeases() {
         NPC npc = mock(NPC.class);
         when(npc.getId()).thenReturn(12);

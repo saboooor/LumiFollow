@@ -19,6 +19,18 @@ final class NpcLeases {
         owners.remove(npc);
         return true;
     }
+    boolean releaseAndStop(LumiFollowPlugin plugin, NPC npc, Object owner) {
+        if (!release(npc, owner)) return false;
+        if (plugin.following != null) {
+            try {
+                plugin.following.release(npc);
+            } catch (RuntimeException failure) {
+                // The lease is gone. Continue clone cleanup and release the remaining NPCs.
+                plugin.getLogger().log(java.util.logging.Level.SEVERE, "Could not stop an escort NPC.", failure);
+            }
+        }
+        return true;
+    }
     boolean forceRelease(NPC npc) {
         return owners.remove(npc) != null;
     }

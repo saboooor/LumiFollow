@@ -141,14 +141,19 @@ public final class EscortStage extends AbstractStage {
         session.startLocation = null;
         session.waiting = false;
         session.cloned = false;
-        boolean owned = plugin.leases.release(npc, session);
-        if (owned) plugin.following.release(npc);
+        boolean owned = plugin.leases.releaseAndStop(plugin, npc, session);
         if (plugin.leases.owner(npc) != null) return;
-        if (cloned) {
-            // An admin may have released the lease just before the stage ended.
-            npc.destroy();
-        } else if (owned) {
-            returnNpcOnEnd(npc, origin, route);
+        try {
+            if (cloned) {
+                // An admin may have released the lease just before the stage ended.
+                npc.destroy();
+            } else if (owned) {
+                returnNpcOnEnd(npc, origin, route);
+            }
+        } catch (RuntimeException failure) {
+            String action = cloned ? "destroy a temporary NPC" : "return an NPC";
+            plugin.getLogger().log(java.util.logging.Level.SEVERE,
+                    "Could not " + action + " for escort profile '" + profileName + "'.", failure);
         }
     }
     private static void returnNpcOnEnd(NPC npc, Location origin, EscortProfile route) {

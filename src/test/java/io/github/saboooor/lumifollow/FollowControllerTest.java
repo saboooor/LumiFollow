@@ -428,6 +428,46 @@ class FollowControllerTest {
         }
     }
 
+    @Test void oneFailedRecoveryDoesNotSkipOtherFollowersOfThatPlayer() {
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        try (var service = new LumiFollow(plugin); var safe = mockStatic(SafeLocations.class)) {
+            var change = mock(org.bukkit.event.player.PlayerChangedWorldEvent.class);
+            when(change.getPlayer()).thenReturn(target);
+            service.follow(npc, target, FollowOptions.defaults());
+            NPC second = secondNpc();
+            service.follow(second, target, FollowOptions.defaults());
+            var landing = new Location(world, 7, 64, 0);
+            var failure = new IllegalStateException("world temporarily unavailable");
+            safe.when(() -> SafeLocations.findNear(target.getLocation(), 4, 8)).thenThrow(failure).thenReturn(landing);
+            service.onWorldChange(change);
+            var pending = org.mockito.ArgumentCaptor.forClass(Runnable.class);
+            verify(scheduler).runTask(eq(plugin), pending.capture());
+            pending.getValue().run();
+            verify(plugin.getLogger()).log(any(), anyString(), same(failure));
+            safe.verify(() -> SafeLocations.findNear(target.getLocation(), 4, 8), times(2));
+            service.onWorldChange(change);
+            verify(scheduler, times(2)).runTask(eq(plugin), pending.capture());
+            pending.getValue().run();
+            verify(npc, atLeastOnce()).teleport(eq(landing), any());
+            verify(second, atLeastOnce()).teleport(eq(landing), any());
+        }
+    }
+
+    @Test void oneBrokenNavigatorCannotPreventServiceShutdown() {
+        when(plugin.getLogger()).thenReturn(mock(java.util.logging.Logger.class));
+        var service = new LumiFollow(plugin);
+        var first = service.follow(npc, target, FollowOptions.defaults());
+        var second = service.follow(secondNpc(), target, FollowOptions.defaults());
+        var failure = new IllegalStateException("navigator already disabled");
+        doThrow(failure).when(navigator).cancelNavigation();
+        service.close();
+        assertTrue(service.controllers().isEmpty());
+        assertFalse(first.isFollowing());
+        assertFalse(second.isFollowing());
+        verify(plugin.getLogger()).log(any(), anyString(), same(failure));
+        service.close();
+    }
+
     @Test void anotherTeleportAfterRetargetingUsesOnlyTheNewSession() {
         try (var service = new LumiFollow(plugin); var safe = mockStatic(SafeLocations.class)) {
             var change = mock(org.bukkit.event.player.PlayerChangedWorldEvent.class);
