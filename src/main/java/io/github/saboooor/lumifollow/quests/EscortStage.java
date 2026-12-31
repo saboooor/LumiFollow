@@ -26,6 +26,7 @@ public final class EscortStage extends AbstractStage {
     final String profileName;
     private final LumiFollowPlugin plugin;
     private EscortProfile profile;
+    private boolean reloading, reloadRequested;
     private final Map<Quester, Session> sessions = new HashMap<>();
     private static final class Session {
         NPC npc;
@@ -46,6 +47,24 @@ public final class EscortStage extends AbstractStage {
     int activeSessionCount() { return sessions.size(); }
     /** Re-resolves the profile; returns false (keeping the stage idle) when it is missing or invalid. */
     boolean reloadProfile() {
+        // Releasing a Citizens path can request another reload. Finish changing every
+        // session under the old end policy before reading the next configuration.
+        if (reloading) {
+            reloadRequested = true;
+            return profile != null;
+        }
+        reloading = true;
+        try {
+            do {
+                reloadRequested = false;
+                refreshProfile();
+            } while (reloadRequested);
+        } finally {
+            reloading = false;
+        }
+        return profile != null;
+    }
+    private void refreshProfile() {
         EscortProfile next = null;
         try {
             next = plugin.profile(profileName);
@@ -63,14 +82,19 @@ public final class EscortStage extends AbstractStage {
                         || profile.cloneNpc() != next.cloneNpc()) {
                     // Release with the previous profile's end policy before changing assignments.
                     release(session);
-                } else if (!profile.options().equals(next.options()) && plugin.leases.owner(session.npc) == session) {
-                    // Controllers keep their original options. Keep the lease, clone and origin.
-                    plugin.following.release(session.npc);
+                } else if (owns(session, session.npc)) {
+                    // Keep the lease, clone and origin. Controllers retain their original options.
+                    if (!profile.options().equals(next.options())) {
+                        session.waiting = false;
+                        plugin.following.release(session.npc);
+                    } else if (!profile.samePath(next)) {
+                        session.waiting = false;
+                        plugin.following.stop(session.npc);
+                    }
                 }
             }
             profile = next;
         }
-        return profile != null;
     }
     @Override public void load() { super.load(); plugin.stages.add(this); }
     @Override public void unload() { stopAll(); plugin.stages.remove(this); super.unload(); }
@@ -100,7 +124,12 @@ public final class EscortStage extends AbstractStage {
         if (!current(quester, session, route) || !owns(session, npc)) return false;
         ended(quester);
         // Cancelling a Citizens path may unload this stage or start a replacement escort.
-        return plugin.stages.contains(this) && !sessions.containsKey(quester) && getController().hasStarted(quester);
+        if (!plugin.stages.contains(this) || sessions.containsKey(quester) || !getController().hasStarted(quester))
+            return false;
+        if (profile == route) return true;
+        // Still active, but the new route has its own arrival and failure conditions.
+        started(quester);
+        return false;
     }
     private void release(Session session) {
         NPC npc = session.npc;
@@ -140,6 +169,7 @@ public final class EscortStage extends AbstractStage {
         stopped.forEach(this::release);
     }
     void tick() {
+        if (reloading) return;
         for (var entry : List.copyOf(sessions.entrySet())) {
             Quester quester = entry.getKey();
             Session session = entry.getValue();

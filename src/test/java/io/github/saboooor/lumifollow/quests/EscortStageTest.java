@@ -493,6 +493,109 @@ class EscortStageTest {
         }
     }
 
+    @Test void changingDestinationWhileReleasingAtArrivalCannotCompleteTheOldRoute() {
+        Location arrival = npcEntityLocation();
+        when(player.getLocation()).thenReturn(arrival);
+        var updated = new EscortProfile(7, "world", 100, 64, 0, 4, profile.options());
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            doAnswer(call -> {
+                when(plugin.profile("route")).thenReturn(updated);
+                stage.reloadProfile();
+                return null;
+            }).doNothing().when(plugin.following).release(npc);
+            stage.tick();
+            verify(controller, never()).finishStage(quester);
+            assertEquals(1, stage.activeSessionCount());
+            stage.tick();
+            assertNotNull(leases.owner(npc));
+            verify(controller, never()).finishStage(quester);
+            when(arrival.getX()).thenReturn(100d);
+            stage.tick();
+            verify(controller).finishStage(quester);
+            assertNull(leases.owner(npc));
+        }
+    }
+
+    @Test void reloadingDuringDeathCleanupCannotFailTheReplacementRoute() {
+        var previous = new EscortProfile(7, "world", 10, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, true, -1);
+        when(plugin.profile("route")).thenReturn(previous, profile);
+        var quest = controller.getBranch().getQuest();
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            when(npc.isSpawned()).thenReturn(false);
+            doAnswer(call -> {
+                stage.reloadProfile();
+                return null;
+            }).when(plugin.following).release(npc);
+            stage.tick();
+            verify(quest, never()).cancelQuester(quester);
+            assertEquals(1, stage.activeSessionCount());
+            when(npc.isSpawned()).thenReturn(true);
+            stage.tick();
+            assertNotNull(leases.owner(npc));
+        }
+    }
+
+    @Test void nestedReloadKeepsTheMostRecentProfile() {
+        var firstEdit = new EscortProfile(7, "world", 20, 64, 0, 4, profile.options().withDoors(false));
+        var lastEdit = new EscortProfile(7, "world", 100, 64, 0, 4, profile.options());
+        when(plugin.profile("route")).thenReturn(profile, firstEdit, lastEdit);
+        try (var citizens = registryWithGuide()) {
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            doAnswer(call -> {
+                stage.reloadProfile();
+                return null;
+            }).doNothing().when(plugin.following).release(npc);
+            stage.reloadProfile();
+            assertSame(lastEdit, stage.profile());
+            stage.tick();
+            verify(plugin.following, times(2)).follow(npc, player, lastEdit.options());
+        }
+    }
+
+    @org.junit.jupiter.params.ParameterizedTest
+    @org.junit.jupiter.params.provider.ValueSource(strings = {"destination", "mode", "distance"})
+    void changingAnActiveLeadStopsThePreviousPathImmediatelyWithoutLosingTheNpc(String edit) {
+        var original = new EscortProfile(7, "world", 25, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, false, -1, true, 10, 7);
+        var updated = new EscortProfile(7, "world", edit.equals("destination") ? 40 : 25, 64, 0, 4, profile.options(),
+                EscortProfile.EndPolicy.STAY, null, false, false, -1, !edit.equals("mode"),
+                edit.equals("distance") ? 14 : 10, 7);
+        when(plugin.profile("route")).thenReturn(original, updated);
+        var config = new org.bukkit.configuration.file.YamlConfiguration();
+        config.set("messages.lead-resumed", "Keep walking.");
+        when(plugin.getConfig()).thenReturn(config);
+        var leader = mock(FollowController.class);
+        when(leader.isLeading()).thenReturn(true);
+        when(leader.isWaiting()).thenReturn(true, false);
+        when(plugin.following.lead(eq(npc), eq(player), any(), any(), anyDouble(), anyDouble())).thenReturn(leader);
+        World world = player.getLocation().getWorld();
+        try (var citizens = registryWithGuide(); var bukkit = mockStatic(Bukkit.class)) {
+            bukkit.when(() -> Bukkit.getWorld("world")).thenReturn(world);
+            var stage = new EscortStage(controller, plugin, "route");
+            stage.started(quester);
+            stage.tick();
+            Object owner = leases.owner(npc);
+            assertNotNull(owner);
+            stage.reloadProfile();
+            verify(plugin.following).stop(npc);
+            assertSame(owner, leases.owner(npc));
+            stage.tick();
+            if (updated.leadPlayer()) {
+                verify(plugin.following).lead(npc, player, new Location(world, updated.x(), 64, 0),
+                        updated.options(), updated.maxPlayerDistance(), updated.resumePlayerDistance());
+            } else verify(plugin.following).follow(npc, player, updated.options());
+            verify(player, never()).sendMessage("Keep walking.");
+        }
+    }
+
     @Test void oneInvalidProfileDoesNotPreventOtherStagesFromReloading() {
         var config = new org.bukkit.configuration.file.YamlConfiguration();
         config.set("escorts.invalid.npc-id", 4);

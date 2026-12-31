@@ -102,6 +102,13 @@ record EscortProfile(int npcId, String world, double x, double y, double z,
                 section.getDouble("resume-player-distance", 7), dialog);
     }
 
+    /** A follower paths to its player. Only a guide paths to the configured destination. */
+    boolean samePath(EscortProfile other) {
+        return leadPlayer == other.leadPlayer && (!leadPlayer || world.equals(other.world)
+                && x == other.x && y == other.y && z == other.z
+                && maxPlayerDistance == other.maxPlayerDistance && resumePlayerDistance == other.resumePlayerDistance);
+    }
+
     boolean arrived(Location location) {
         if (location == null || location.getWorld() == null || !world.equals(location.getWorld().getName())) return false;
         double dx = location.getX() - x, dy = location.getY() - y, dz = location.getZ() - z;

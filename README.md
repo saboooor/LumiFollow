@@ -202,6 +202,11 @@ the player or mounts their vehicle. Citizens handles route pathfinding and doors
 Both the player and NPC must reach the destination before the objective completes.
 Existing profiles without `lead-player` retain follow behavior.
 
+Reloading a changed lead destination, distance limit or movement mode stops
+the previous path immediately. The same NPC stays assigned and uses the
+new settings on the next quest update. A route changed during arrival must
+meet its new completion conditions.
+
 To tell players why a guide has stopped, set `messages.lead-waiting` and
 `messages.lead-resumed` in `config.yml`. Each message is sent to the escorted
 player once per change in waiting state. Use `{npc}` for the guide's name and
